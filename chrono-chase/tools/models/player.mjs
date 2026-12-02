@@ -74,11 +74,21 @@ export function build() {
   // ── pop-up headlights, hinged at their rear edge ─────────────────────────
   for (const s of [-1, 1]) {
     const pop = root.child(s < 0 ? "popup_R" : "popup_L", [s * 0.53, 0.665, 1.62]);
-    pop.put(P, roundBox(0.38, 0.03, 0.27, 0.012, 1), X().t(0, -0.015, 0.135));             // cover
-    pop.put(P, roundBox(0.37, 0.15, 0.25, 0.02, 1), X().t(0, -0.09, 0.135));                // body-coloured pod
-    pop.put("plastic_black", roundBox(0.31, 0.012, 0.17, 0.006, 1), X().t(0, -0.163, 0.135));
-    pop.put("chrome", roundBox(0.25, 0.012, 0.11, 0.006, 1), X().t(0, -0.168, 0.135));
-    pop.put("head_light", roundBox(0.22, 0.012, 0.085, 0.006, 1), X().t(0, -0.172, 0.135)); // lens faces down when shut
+    // one smooth body-coloured housing (shut: cover flush with the bonnet;
+    // open: it rounds over at the top and runs down into the body)
+    pop.put(P, loft([
+      { z: -0.12, pts: rrect(0.33, -0.19, -0.02, 0.06, 0.02, 3) },
+      { z: 0.0, pts: rrect(0.36, -0.2, 0.0, 0.07, 0.03, 3) },
+      { z: 0.17, pts: rrect(0.37, -0.205, 0.0, 0.075, 0.045, 3) },
+      { z: 0.24, pts: rrect(0.35, -0.195, -0.008, 0.07, 0.06, 3) },
+      { z: 0.28, pts: rrect(0.29, -0.16, -0.03, 0.06, 0.06, 3) }
+    ]));
+    // twin round lamps in chrome cups, on the face that turns forward
+    for (const lx of [-0.088, 0.088]) {
+      pop.put("plastic_black", cylinder(0.082, 0.082, 0.012, 18), X().t(lx, -0.203, 0.11));
+      pop.put("chrome", lathe([[0.076, 0.0], [0.07, -0.006], [0.04, -0.004], [0.02, 0.0]], 18), X().t(lx, -0.208, 0.11));
+      pop.put("head_light", cylinder(0.062, 0.062, 0.01, 18), X().t(lx, -0.212, 0.11));
+    }
   }
   // shut lines around the pop-up covers
   for (const s of [-1, 1]) body.put("plastic_black", box(0.4, 0.006, 0.29), X().t(s * 0.53, 0.648, 1.755));
