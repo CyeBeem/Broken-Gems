@@ -30,9 +30,10 @@ export class Missions {
     this.done++;
     const g = this.g;
     g.skills.addEnergy(m.reward);
+    g.heal(m.reward);
     g.addHeat(25 + g.stars * 4);
     g.addScore(SCORE.mission * (1 + g.stars * 0.05), "MISSION");
-    g.say(`MISSION COMPLETE  +${m.reward}% ENERGY`, "good");
+    g.say(`MISSION COMPLETE  +${m.reward}% ENERGY / HULL`, "good");
     g.audio.chime("mission");
     g.hud.missionDone(m);
     setTimeout(() => { this.active = this.active.filter(a => a !== m); this.fill(); g.hud.missionsChanged(); }, 1400);

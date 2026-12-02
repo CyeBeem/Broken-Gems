@@ -58,6 +58,11 @@ button, input, select { font: inherit; color: inherit; }
 #hpBar { flex: 1; height: 10px; }
 #hpBar > b { background: #e9e6df; transition: background .2s; }
 #hpBar.low > b { background: var(--red); animation: blink .5s steps(2) infinite; }
+#hpBar.dead { outline: 1px solid var(--red); }
+/* arrest: the result panel slides up over the cutscene */
+body.arrest #deadScreen.show { background: rgba(5, 4, 9, 0.25); align-items: flex-end; padding-bottom: 4vh; }
+body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9, .3, 1) both; }
+@keyframes slideUp { from { transform: translateY(70px); opacity: 0; } }
 @keyframes blink { 50% { opacity: .45; } }
 
 /* skills + energy */

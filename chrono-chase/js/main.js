@@ -100,14 +100,24 @@ G.hud = new HUD(G);
 G.say = (text, kind) => G.hud.callout(text, kind || "trick");
 G.shake = n => cam.shake(n);
 G.damage = (amount, kind) => {
-  if (G.mode !== "play" || G.stop) return;
-  G.hp -= amount;
+  if (G.mode !== "play" || G.stop || G.stalled > 0) return;
+  G.hp = Math.max(0, G.hp - amount);
   G.lastHurt = G.runTime; G.lastDanger = G.runTime;
   G.dmgFlash = Math.min(1, G.dmgFlash + amount / 25);
   cam.shake(Math.min(0.8, amount / 30));
   if (kind === "blast" || kind === "bullet") audio.crash(Math.min(1, amount / 30), G.car.x, G.car.z);
-  if (G.hp <= 0) die("WRECKED");
+  if (G.hp <= 0) stall();
 };
+/* Out of hull: the engine dies for 10 s, then limps back from 20 % to full
+   over 20 s. Only an arrest ends the run. */
+function stall() {
+  G.hp = 0; G.stalled = 10; G.recovering = false;
+  fx.explosion(G.car.x, G.car.y + 0.5, G.car.z, 0.8);
+  audio.explode(G.car.x, G.car.z, 0.7);
+  G.hud.callout("ENGINE DEAD", "bad", "10 SECONDS");
+  cam.shake(0.9);
+}
+G.heal = n => { G.hp = Math.min(G.maxHp, G.hp + n); };
 G.knock = (dx, dz, f) => {
   const d = Math.hypot(dx, dz) || 1, c = G.car;
   c.vx += dx / d * f; c.vz += dz / d * f;
@@ -151,7 +161,8 @@ function freshRun() {
   const i = Math.floor(Math.random() * 40 - 20), j = Math.floor(Math.random() * 40 - 20);
   G.car = newCarState(i * P, (j + 0.5) * P - 20, 0);
   Object.assign(G, { stars: 1, heat: starHeat(1), score: 0, mult: 1 + SCORE.starMul, hp: CAR.hp, runTime: 0, distance: 0, bust: 0,
-    copsNear: 0, stop: null, sprays: [], stats: {}, lastHurt: -9, lastDanger: -9, dmgFlash: 0 });
+    copsNear: 0, stop: null, sprays: [], stats: {}, lastHurt: -9, lastDanger: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null });
+  document.body.classList.remove("arrest");
   G.skills.reset();
   G.missions.reset();
   G.police.spawnT = 1.5;
@@ -224,8 +235,9 @@ function die(kind) {
   RunSave.clear();
   audio.crash(1.2, G.car.x, G.car.z);
   cam.shake(1.2);
-  if (kind === "WRECKED") { fx.explosion(G.car.x, G.car.y, G.car.z, 1.3); audio.explode(G.car.x, G.car.z, 1); }
   G.hud.callout(kind, "bad");
+  G.cine = { ang: Math.atan2(cam.cam.position.x - G.car.x, cam.cam.position.z - G.car.z), t: 0 };
+  document.body.classList.add("arrest");
 }
 function pause(on) {
   if (on && G.mode === "play") { setMode("pause"); showScreen("pauseScreen"); audio.silence(); saveNow(); }
@@ -238,6 +250,9 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) { sav
 /* ── smashing props ──────────────────────────────────────────────────────── */
 const HEAVY = { streetlamp: 0.8, traffic_light: 0.78, bus_stop: 0.72, phone_booth: 0.8, vending: 0.78, planter_tree: 0.74, barrier: 0.82 };
 const _props = [];
+const PROP_DMG = { cone: 2, bollard: 2, parking_meter: 2, street_sign: 2, hydrant: 2, trash_can: 2, mailbox: 2, newspaper_box: 2, stop_sign: 2,
+  bench: 4, vending: 4, phone_booth: 4, barrier: 4, planter_tree: 5, jersey: 6, streetlamp: 6, traffic_light: 6, bus_stop: 6 };
+const forMission = p => G.missions.active.some(m => !m.complete && (m.id === "smash" || (m.id === "stopsigns" && p.type === "stop_sign") || (m.id === "hydrants" && p.type === "hydrant")));
 function smash(p, vx, vy, vz, byPlayer) {
   if (city.destroyed.has(p.id) || p.dead) return;
   if (p.rb) { p.dead = true; city.rebuild(); } else city.hideProp(p);
@@ -280,7 +295,8 @@ function propCollisions(c) {
     smash(p, c.vx * 0.8 + (Math.random() - 0.5) * 4, 4 + sp * 0.12, c.vz * 0.8 + (Math.random() - 0.5) * 4, true);
     const k = HEAVY[p.type] || 0.95;
     c.vx *= k; c.vz *= k;
-    if (k < 0.9) { cam.shake(0.25); G.damage(2, "prop"); }
+    if (k < 0.9) cam.shake(0.25);
+    if (!forMission(p)) G.damage(PROP_DMG[p.type] || 3, "prop");
   }
 }
 
@@ -288,7 +304,7 @@ function propCollisions(c) {
 function copContacts(c) {
   const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
   const sp = Math.hypot(c.vx, c.vz), velYaw = Math.atan2(c.vx, c.vz);
-  let near = 0, close = 0, heliD = 0;
+  let near = 0, close = 0, heliD = 0, touch = false;
   const sirens = [];
   for (const u of G.police.units) {
     if (u.gone) continue;
@@ -301,10 +317,11 @@ function copContacts(c) {
     // ── collision: two capsules, each as a pair of circles ──
     if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 && c.y + 1.2 > (u.y || 0)) {
       const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
-      let hitV = 0;
+      let hitV = 0, touching = false;
       for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
         const ax = c.x + fx_ * a, az = c.z + fz * a, bx = u.x + ufx * b, bz = u.z + ufz * b;
         const ex = ax - bx, ez = az - bz, ed = Math.hypot(ex, ez), m = 1.0 + u.rad;
+        if (ed < m + 0.25) touching = true;
         if (ed >= m || ed < 1e-4) continue;
         const nx = ex / ed, nz = ez / ed, pen = m - ed;
         const mp = 1.4, mu = u.parked ? 30 : (u.def.mass || 1);
@@ -319,16 +336,20 @@ function copContacts(c) {
           hitV = Math.max(hitV, -rv);
         }
       }
-      if (hitV > 3) {
+      if (touching) touch = true;
+      if (G.skills.boost && touching && !u.parked && u.def.hp < 5000) {
+        u.hp = 0;                                   // Surge: straight through them
+        cam.shake(0.5);
+      } else if (hitV > 3) {
+        if (!(u.hitT > G.runTime - 0.6)) {
+          G.damage(10, "crash");
+          audio.crash(Math.min(1.3, hitV / 20 + 0.3), (c.x + u.x) / 2, (c.z + u.z) / 2);
+          fx.spark((c.x + u.x) / 2, 0.8, (c.z + u.z) / 2, 8 + hitV * 0.6);
+          cam.shake(Math.min(0.7, hitV / 40 + 0.15));
+        }
         u.hitT = G.runTime;
         const mu = u.def.mass || 1;
-        if (hitV > 9) {
-          G.damage((hitV - 9) * 0.55 * Math.sqrt(mu) * (G.skills.boost ? 0.6 : 1), "crash");
-          u.hp -= (hitV - 6) * 2.4 / Math.sqrt(mu) * (G.skills.boost ? 2 : 1);
-          audio.crash(Math.min(1.3, hitV / 26), (c.x + u.x) / 2, (c.z + u.z) / 2);
-          fx.spark((c.x + u.x) / 2, 0.8, (c.z + u.z) / 2, 8 + hitV * 0.6);
-          cam.shake(Math.min(0.7, hitV / 40));
-        }
+        if (hitV > 9) u.hp -= (hitV - 6) * 2.4 / Math.sqrt(mu);
       }
     }
     // ── near misses: came within a car's width at speed, never touched ──
@@ -361,7 +382,7 @@ function copContacts(c) {
   }
   sirens.sort((a, b) => a.d - b.d);
   G.copsNear = near;
-  return { close, sirens, heliD };
+  return { close, sirens, heliD, touch };
 }
 
 /* ── time skills ─────────────────────────────────────────────────────────── */
@@ -415,7 +436,7 @@ function step(dt) {
   if (G.mode === "dying") ts = 0.25;
   const wdt = dt * ts;
   const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };
-  if (G.mode === "dying") raw.throttle = 0, raw.boost = false, raw.rocket = false, raw.brake = 0.5;
+  if (G.mode === "dying" || G.stalled > 0) raw.throttle = 0, raw.boost = false, raw.rocket = false, raw.brake = 0.5;
   const ctl = G.ctl = wdt > 0 ? G.skills.step(wdt, raw) : Object.assign(G.ctl, { steer: raw.steer, throttle: raw.throttle, brake: raw.brake });
   const cdt = wdt * (G.skills.boost ? SKILLS.shiftCopTime : 1);
   U.time.value += wdt; U.copTime.value += cdt;
@@ -465,13 +486,20 @@ function step(dt) {
   if (G.mode === "play") {
     // heat: being chased warms things up
     addHeat(wdt * (0.55 + G.stars * 0.03) * (1 + Math.min(1, G.copsNear / 3) * 0.6));
-    // busted: slow, boxed in by cops
-    const boxed = cc.close > 0 && sp < 6;
-    if (boxed) { G.bust += wdt * (0.32 + cc.close * 0.12); G.lastDanger = G.runTime; }
-    else G.bust = Math.max(0, G.bust - wdt * 0.6);
+    // busted: four seconds touching a cop car
+    if (cc.touch) { G.bust += wdt / 4; G.lastDanger = G.runTime; }
+    else G.bust = Math.max(0, G.bust - wdt * 0.5);
     if (G.bust >= 1) die("BUSTED");
-    // slow repair when nothing has hit you for a while
-    if (G.runTime - G.lastHurt > 5) G.hp = Math.min(G.maxHp, G.hp + wdt * 2.5);
+    // stalled engine, then a slow limp back to full
+    if (G.stalled > 0) {
+      G.stalled -= wdt;
+      if (Math.random() < wdt * 12) fx.smokePuff(c.x, c.y + 1.0, c.z, 1, { c: 0.06, a: 0.55, s0: 0.8, s1: 3.5, life: 2, vy: 2.4 });
+      if (Math.random() < wdt * 6) fx.glow.add({ x: c.x + (Math.random() - 0.5), y: c.y + 0.9, z: c.z + 1 + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.4, s0: 0.7, s1: 0.1, r: 4, g: 1.5, b: 0.3, a: 1, shape: 0 });
+      if (G.stalled <= 0) { G.hp = 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
+    } else if (G.recovering) {
+      G.hp = Math.min(G.maxHp, G.hp + wdt * 4);
+      if (G.hp >= G.maxHp) G.recovering = false;
+    }
   }
   G.sprays = G.sprays.filter(s => (s.t -= wdt) > 0);
 }
@@ -505,7 +533,7 @@ function frame(dtReal) {
     if (n !== G.lastCount && n > 0) { G.lastCount = n; const el = $("countN"); el.textContent = n; el.classList.remove("tick"); void el.offsetWidth; el.classList.add("tick"); audio.ui("count"); }
     if (G.countT <= 0) { $("count").classList.remove("show"); audio.ui("go"); setMode("play"); G.hud.callout("GO", "good"); acc = 0; }
   }
-  if (G.mode === "dying") { G.deathT += dtReal; if (G.deathT > 1.6) showDeath(); }
+  if (G.mode === "dying") { G.deathT += dtReal; if (G.deathT > 1.9) showDeath(); }
 
   // world dressing
   city.update(c.x, c.z);
@@ -539,10 +567,18 @@ function frame(dtReal) {
     cam.cam.lookAt(v3);
     cam.cam.rotateY(0.16);          // the car sits right of centre, the title on the left
     camera = cam.cam;
+  } else if (G.cine && (G.mode === "dying" || G.mode === "dead")) {
+    const k = G.cine; k.t += dtReal; k.ang += dtReal * 0.35;
+    const r = 8 - Math.min(1.5, k.t * 0.8), h = 1.4 + Math.min(1.4, k.t * 0.9);
+    cam.cam.position.set(c.x + Math.sin(k.ang) * r, c.y + h, c.z + Math.cos(k.ang) * r);
+    cam.cam.fov = 48 - Math.min(8, k.t * 5); cam.cam.updateProjectionMatrix();
+    v3.set(c.x, c.y + 0.8, c.z); cam.cam.lookAt(v3);
+    cam.cam.rotateZ(0.06 * Math.sin(k.t * 0.7));
+    camera = cam.cam;
   } else {
     camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0, back: input.back });
   }
-  fx.update(dtReal * ts, camera, c, c.spool, dtReal);
+  fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
   if (G.skills.boost && ts > 0) {
     G.boostFx = (G.boostFx || 0) + dtReal;
@@ -622,6 +658,7 @@ function refreshTitle() {
 }
 function toMenu() {
   setMode("menu");
+  G.cine = null; document.body.classList.remove("arrest");
   G.police.clear();
   fx.skids.clear();
   G.stop = null;

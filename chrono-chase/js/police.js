@@ -25,6 +25,7 @@ export class Police {
     this.units = [];
     this.shots = [];
     this.roadblocks = [];
+    this.aims = [];
     this.templates = {};
     this.loading = {};
     this.baseMat = vaMaterial({});
@@ -217,6 +218,28 @@ export class Police {
     this.g.say && this.g.say("STRIKE FIGHTER INBOUND", "warn");
   }
   /* Something lands at (x, z) after `delay` seconds; warning ring first. */
+  /* Telegraph: aim line for `time` seconds, then fire(tx, tz). */
+  warn(u, tx, tz, time, fire, ring) {
+    const a = { u, tx, tz, t: 0, time, fire };
+    if (ring) a.mk = this.g.fx.marker(tx, tz, ring, time + 0.25);
+    this.aims.push(a);
+  }
+  aimStep(dt) {
+    const fx = this.g.fx;
+    this.aims = this.aims.filter(a => {
+      if (a.u.gone || a.u.wreck) { if (a.mk) a.mk.t = 0; return false; }
+      a.t += dt;
+      const k = Math.min(1, a.t / a.time), u = a.u;
+      const ox = u.x, oy = (u.y || 0) + Math.min(2.2, (u.hgt || 1.6)), oz = u.z;
+      const ex = ox + (a.tx - ox) * k, ey = oy + (0.6 - oy) * k, ez = oz + (a.tz - oz) * k;
+      const pulse = 0.6 + 0.4 * Math.sin(a.t * 30);
+      fx.rib.add([{ x: ox, y: oy, z: oz }, { x: ex, y: ey, z: ez }], 0.06 + k * 0.05, 4, 0.25, 0.3, pulse);
+      fx.rib.add([{ x: ox, y: oy, z: oz }, { x: ex, y: ey, z: ez }], 0.35, 0.8, 0.05, 0.08, 0.5 * pulse);
+      fx.glow.add({ x: ex, y: ey, z: ez, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 0.5 + k * 0.6, s1: 0.4, r: 5, g: 0.4, b: 0.4, a: 1, shape: 0 });
+      if (a.t >= a.time) { a.fire(a.tx, a.tz); return false; }
+      return true;
+    });
+  }
   shell(x, z, delay, radius, damage, from) {
     const mk = this.g.fx.marker(x, z, radius, delay);
     this.shots.push({ kind: "shell", x, z, t: delay, radius, damage, mk, from });
@@ -257,6 +280,7 @@ export class Police {
     }
     this.units = this.units.filter(u => !u.gone);
     this.separate();
+    this.aimStep(cdt);
     this.shotsStep(dt, cdt, p);
     this.roadblockStep(cdt, p);
   }
@@ -402,16 +426,17 @@ export class Police {
     if (Math.abs(wrapAngle(aim - u.aim)) > 0.15) return;
     if (def.main) {
       // big gun: lead the target a little, splash on impact
-      const lead = u.dist / 120;
-      this.cannon(u, p.x + p.vx * lead * 0.8, p.z + p.vz * lead * 0.8, 34, 6);
-      u.fireT = 4.5 + this.r() * 1.5;
+      const lead = u.dist / 120 + 1.0;
+      this.warn(u, p.x + p.vx * lead * 0.8, p.z + p.vz * lead * 0.8, 1.0, (x, z) => this.cannon(u, x, z, 34, 6), 6);
+      u.fireT = 5.5 + this.r() * 1.5;
     } else if (def.cannon) {
-      for (let k = 0; k < 3; k++) setTimeout(() => !u.gone && this.cannon(u, p.x + p.vx * 0.35 + (this.r() - 0.5) * 4, p.z + p.vz * 0.35 + (this.r() - 0.5) * 4, 9, 3.5), k * 180);
-      u.fireT = 3.2;
+      const tx = p.x + p.vx * 1.0, tz = p.z + p.vz * 1.0;
+      this.warn(u, tx, tz, 0.8, (x, z) => { for (let k = 0; k < 3; k++) this.cannon(u, x + (this.r() - 0.5) * 3, z + (this.r() - 0.5) * 3, 9, 3.5); }, 3.5);
+      u.fireT = 4.0;
     } else {
       // machine gun burst
-      for (let k = 0; k < 6; k++) setTimeout(() => !u.gone && this.bullet(u, p.x + p.vx * 0.1, 0.8, p.z + p.vz * 0.1, 1.8, 18, [1, 0.8, 0.4]), k * 70);
-      u.fireT = 1.6 + this.r();
+      this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.7, (x, z) => { for (let k = 0; k < 6; k++) this.bullet(u, x + (this.r() - 0.5) * 1.5, 0.8, z + (this.r() - 0.5) * 1.5, 2, 4, [1, 0.8, 0.4]); });
+      u.fireT = 2.6 + this.r();
     }
   }
 
@@ -473,7 +498,7 @@ export class Police {
       u.fireT -= dt;
       if (u.fireT <= 0 && u.dist < 90) {
         if (u.def.rockets) { for (let k = 0; k < 2; k++) this.shell(p.x + p.vx * 1.2 + (this.r() - 0.5) * 6, p.z + p.vz * 1.2 + (this.r() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u); u.fireT = 4; }
-        else { for (let k = 0; k < 8; k++) setTimeout(() => !u.gone && this.bullet(u, p.x, 0.8, p.z, 1.5, 22, [1, 0.6, 0.3]), k * 60); u.fireT = 2.4; }
+        else { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); }); u.fireT = 3.2; }
       }
     }
     this.pose(u, dt, sp);
@@ -671,6 +696,8 @@ export class Police {
     for (const u of this.units) this.despawn(u);
     this.units = [];
     for (const s of this.shots) if (s.mk) s.mk.t = 0;
+    for (const a of this.aims) if (a.mk) a.mk.t = 0;
+    this.aims = [];
     this.shots = [];
     this.g.city.clearDynamic(d => !!d.rb);
     this.roadblocks = [];
