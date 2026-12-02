@@ -1,7 +1,7 @@
 /* Missions: two at a time. Each finished one pays energy (30-70 %, can
    overflow past full), heat, and score, then a new one rolls in. */
 
-import { MISSIONS, SCORE } from "./config.js";
+import { MISSIONS, SCORE, starHeat } from "./config.js";
 
 export class Missions {
   constructor(game) { this.g = game; this.active = []; this.done = 0; this.recent = []; }
@@ -31,7 +31,8 @@ export class Missions {
     const g = this.g;
     g.skills.addEnergy(m.reward);
     g.heal(m.reward);
-    g.addHeat(25 + g.stars * 4);
+    // a mission is worth most of the way to the next star
+    g.addHeat((starHeat(g.stars + 1) - starHeat(g.stars)) * 0.65 + 15);
     g.addScore(SCORE.mission * (1 + g.stars * 0.05), "MISSION");
     g.say(`MISSION COMPLETE  +${m.reward}% ENERGY / HULL`, "good");
     g.audio.chime("mission");

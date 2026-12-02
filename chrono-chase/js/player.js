@@ -188,6 +188,7 @@ export class PlayerView {
     this.spin = 0; this.popup = 0;
     this.lastVf = 0; this.lastVs = 0;
     this.rocketOn = 0;
+
   }
   sync(s, dt, extra = {}) {
     const g = this.group;

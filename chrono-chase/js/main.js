@@ -507,7 +507,7 @@ function step(dt) {
     G.stats.drift = (G.stats.drift || 0) + sp * wdt;
   }
   G.missions.bump("speed", sp * 3.6, true);
-  if (G.mode === "play") { G.distance += sp * wdt; addScore(SCORE.perMetre * sp * wdt * 0.1); G.runTime += wdt; }
+  if (G.mode === "play") { G.distance += sp * wdt; addScore(SCORE.perMetre * sp * wdt * 0.04); G.runTime += wdt; }
 
   // tyre marks and smoke
   if (c.onGround && (c.drift > 0.3 || (ctl.brake && sp > 10) || (ctl.throttle && sp < 9 && sp > 1))) {
@@ -529,7 +529,8 @@ function step(dt) {
 
   if (G.mode === "play") {
     // heat: being chased warms things up
-    addHeat(wdt * (0.55 + G.stars * 0.03) * (1 + Math.min(1, G.copsNear / 3) * 0.6));
+    // just being chased only creeps the heat up; missions are what raise it
+    addHeat(wdt * (0.25 + G.stars * 0.012) * (1 + Math.min(1, G.copsNear / 3) * 0.3));
     const onRoof = c.onGround && c.y > 2.6 && !city.rampAt(c.x, c.z);
     if (onRoof) { G.roofT = (G.roofT || 0) + wdt; G.offRoofT = 0; } else { G.offRoofT = (G.offRoofT || 0) + wdt; if (G.offRoofT > 1) G.roofT = 0; }
     if (!G.camping && G.roofT > 3) { G.camping = true; G.hud.callout("AIR SUPPORT CALLED IN", "warn"); }
@@ -686,6 +687,18 @@ function frame(dtReal) {
   }
   fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
+  // speed lines: thin streaks rushing past once you are really moving
+  const spd = Math.hypot(c.vx, c.vz);
+  if (live && ts > 0.5 && spd > 38) {
+    const k = Math.min(1, (spd - 38) / 30) + (G.skills.boost ? 0.6 : 0);
+    const dx = c.vx / spd, dz = c.vz / spd;
+    for (let i = 0; i < k * 5; i++) {
+      const ahead = 6 + Math.random() * 26, side = (Math.random() < 0.5 ? -1 : 1) * (2.5 + Math.random() * 6), up = 0.4 + Math.random() * 5;
+      const px = camera.position.x + dx * ahead + dz * side, pz = camera.position.z + dz * ahead - dx * side, py = c.y + up;
+      const len = spd * 0.06;
+      fx.rib.add([{ x: px, y: py, z: pz }, { x: px - dx * len, y: py, z: pz - dz * len }], 0.05, 1.4, 1.5, 1.7, 0.5 * Math.min(1, k), 0.1);
+    }
+  }
   post.U.uSurge.value = damp(post.U.uSurge.value, G.skills.boost ? 1 : 0, 5, dtReal);
   if (G.skills.boost && ts > 0) {
     G.afterT = (G.afterT || 0) + dtReal;

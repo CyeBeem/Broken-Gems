@@ -110,7 +110,7 @@ export const MISSIONS = [
 ];
 
 export const SCORE = {
-  perMetre: 1, mission: 500, drift: 0.6, nearMiss: 60, juke: 180, takedown: 300,
+  perMetre: 1, mission: 1500, drift: 0.6, nearMiss: 60, juke: 180, takedown: 300,
   airPerSec: 30, prop: 12, starMul: 0.08
 };
 
