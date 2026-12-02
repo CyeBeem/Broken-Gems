@@ -300,6 +300,40 @@ function propCollisions(c) {
   }
 }
 
+/* ── stuck? then whatever holds you goes up ─────────────────────────────── */
+const chunkGeo = new THREE.BoxGeometry(1.4, 1.0, 1.2), chunkMat = new THREE.MeshStandardMaterial({ color: 0x2c2d36, roughness: 0.85, metalness: 0.1 });
+function unstick(c, ctl, dt, sp) {
+  let inside = null;
+  for (const b of city.walls(c.x, c.z, 0.05))
+    if (c.y < b.h - 0.3 && c.y + 1.3 > (b.base || 0) && c.x > b.x0 + 0.1 && c.x < b.x1 - 0.1 && c.z > b.z0 + 0.1 && c.z < b.z1 - 0.1) inside = b;
+  G.stuckIn = inside ? (G.stuckIn || 0) + dt : 0;
+  G.pushT = ctl.throttle > 0.5 && sp < 1.5 && !(G.stalled > 0) ? (G.pushT || 0) + dt : 0;
+  if (inside && G.stuckIn > 0.3) { razeBuilding(inside, c); G.stuckIn = 0; return; }
+  if (G.pushT > 1.6) {
+    G.pushT = 0;
+    const near = city.walls(c.x, c.z, 2.4).find(b => c.y < b.h && c.y + 1.3 > (b.base || 0));
+    if (near) { razeBuilding(near, c); return; }
+    city.propsNear(c.x, c.z, 2.5, _props).slice().forEach(p => smash(p, (p.x - c.x) * 3, 8, (p.z - c.z) * 3, true));
+  }
+}
+function razeBuilding(b, c) {
+  city.raze(b);
+  const cx = Math.max(b.x0, Math.min(b.x1, c.x)), cz = Math.max(b.z0, Math.min(b.z1, c.z));
+  for (let k = 0; k < 5; k++) {
+    const x = b.x0 + Math.random() * (b.x1 - b.x0), z = b.z0 + Math.random() * (b.z1 - b.z0);
+    fx.explosion(k ? x : cx, k ? Math.random() * Math.min(b.h, 30) : 1, k ? z : cz, k ? 2.2 : 1.6);
+  }
+  for (let k = 0; k < 14; k++) {
+    const p = { x: cx + (Math.random() - 0.5) * 6, y: 1 + Math.random() * 8, z: cz + (Math.random() - 0.5) * 6, rot: Math.random() * 6 };
+    fx.launchDebris(chunkGeo, chunkMat, p, (p.x - c.x) * 2.5, 6 + Math.random() * 10, (p.z - c.z) * 2.5, { x: (Math.random() - 0.5) * 6, z: (Math.random() - 0.5) * 6 });
+  }
+  fx.smokePuff(cx, 2, cz, 30, { s0: 4, s1: 14, life: 4, c: 0.1, a: 0.6, spread: 10, vy: 4 });
+  audio.explode(cx, cz, 1.8); audio.explode(cx + 5, cz, 1.2);
+  cam.shake(1.3); G.flash = 0.25; post.U.uFlashCol.value.set(1, 0.6, 0.3);
+  G.hud.callout("DEMOLISHED", "good");
+  addScore(500); addHeat(15);
+}
+
 /* ── the pursuit, from the player's side ─────────────────────────────────── */
 function copContacts(c) {
   const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
@@ -433,6 +467,8 @@ function step(dt) {
     ts = stopScale(st);
     if (st.t >= st.len) G.stop = null;
   }
+  // the beat of a ramp jump: time sags, then catches up
+  if (G.slowmo) { G.slowmo.t += dt; ts *= 0.35 + 0.65 * smooth(0.1, 0.8, G.slowmo.t); if (G.slowmo.t > 0.8) G.slowmo = null; }
   if (G.mode === "dying") ts = 0.25;
   const wdt = dt * ts;
   const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };
@@ -448,7 +484,10 @@ function step(dt) {
   if (hit > 12) { G.damage((hit - 12) * 1.1, "crash"); audio.crash(Math.min(1.2, hit / 30), c.x, c.z); fx.spark(c.x, 0.8, c.z, 8 + hit * 0.5); cam.shake(Math.min(0.8, hit / 35)); }
   else if (hit > 4) { audio.crash(hit / 40, c.x, c.z); fx.spark(c.x, 0.6, c.z, 4); }
   // ramps and air
-  if (c.launched && wasRamp) { G.missions.bump("ramps"); addScore(150); G.hud.callout("RAMP", "trick"); G.stats.ramps = (G.stats.ramps || 0) + 1; }
+  if (c.rampLaunch) {
+    G.missions.bump("ramps"); addScore(150); G.hud.callout("RAMP", "trick"); G.stats.ramps = (G.stats.ramps || 0) + 1;
+    G.slowmo = { t: 0 }; cam.shake(0.25); audio.whoosh(c.x, c.z, 1.2);
+  }
   if (!prevGround && c.onGround && prevAir > 0.5) {
     G.missions.bump("air", prevAir); addScore(SCORE.airPerSec * prevAir);
     c.lastLand = Math.min(1.4, c.lastImpact / 10);
@@ -482,6 +521,7 @@ function step(dt) {
   const cc = copContacts(c);
   G.contacts = cc;
   propCollisions(c);
+  if (G.mode === "play") unstick(c, ctl, wdt, sp);
 
   if (G.mode === "play") {
     // heat: being chased warms things up
@@ -576,7 +616,7 @@ function frame(dtReal) {
     cam.cam.rotateZ(0.06 * Math.sin(k.t * 0.7));
     camera = cam.cam;
   } else {
-    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0, back: input.back });
+    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: (G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0) + (G.slowmo ? 0.45 * (1 - G.slowmo.t / 0.8) : 0), back: input.back });
   }
   fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));

@@ -61,10 +61,12 @@ export function stepCar(s, c, dt, city) {
     const grip = lerp(CAR.gripRoad, CAR.gripDrift, s.drift);
     vs *= Math.exp(-grip * dt);
     vf *= Math.exp(-0.1 * s.drift * dt);                       // a drift scrubs a little speed
+    s.pitch = damp(s.pitch || 0, 0, 8, dt);
   } else {
     // in the air: turn the nose, keep the momentum
-    s.yawRate = damp(s.yawRate, s.steer * 1.7, 4, dt);
+    s.yawRate = damp(s.yawRate, s.steer * 2.6, 5, dt);
     s.drift = damp(s.drift, 0, 1, dt);
+    s.pitch = clamp((s.pitch || 0) + ((c.throttle || 0) - (c.brake || 0)) * 1.6 * dt, -0.8, 0.8);
     vf *= Math.exp(-0.05 * dt);
   }
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
@@ -85,14 +87,33 @@ export function stepCar(s, c, dt, city) {
   s.spool = damp(s.spool, c.rocket ? 1 : 0, c.rocket ? 1 / CAR.rocketSpool : 8, dt);
   const thrust = CAR.rocketThrust * s.spool;
 
-  s.x += s.vx * dt; s.z += s.vz * dt;
+  // ── move in slices short enough that no wall can be skipped ──
+  const nSub = Math.max(1, Math.ceil(Math.hypot(s.vx, s.vz) * dt / 0.4));
+  let hit = 0;
+  for (let k = 0; k < nSub; k++) {
+    s.x += s.vx * dt / nSub; s.z += s.vz * dt / nSub;
+    hit = Math.max(hit, collideWalls(s, city));
+  }
 
-  // ── ground and ramps ──
+  // ── ground, roofs and ramps ──
   const nfx = Math.sin(s.yaw), nfz = Math.cos(s.yaw);
-  const g = city.groundAt(s.x, s.z);
-  const hF = city.groundAt(s.x + nfx * 1.3, s.z + nfz * 1.3), hR = city.groundAt(s.x - nfx * 1.3, s.z - nfz * 1.3);
+  const g = city.surfaceAt(s.x, s.z, s.y);
+  const hF = city.surfaceAt(s.x + nfx * 1.3, s.z + nfz * 1.3, s.y), hR = city.surfaceAt(s.x - nfx * 1.3, s.z - nfz * 1.3, s.y);
   const vfNow = s.vx * nfx + s.vz * nfz;
-  s.launched = 0;
+  s.launched = 0; s.rampLaunch = 0;
+  // ramps: climbing toward the crest stores the climb; passing it throws the
+  // car up and along the ramp -- a real jump, not a hop
+  if (s.onGround) {
+    const ramp = city.rampAt(s.x, s.z);
+    let along = 0, du = 0;
+    if (ramp) { along = ramp.axis === "z" ? s.vz : s.vx; du = ramp.axis === "z" ? s.z - ramp.z : s.x - ramp.x; }
+    if (Math.hypot(s.vx, s.vz) < 4) s.rampV = 0;
+    if (ramp && du * along < 0 && Math.abs(along) > 4) s.rampV = Math.abs(along) * (ramp.H / (ramp.L / 2));
+    else if (s.rampV) {
+      s.onGround = false; s.vy = s.rampV * 1.1 + 2.5; s.y = Math.max(s.y, g);
+      s.launched = 1; s.rampLaunch = 1; s.rampV = 0;
+    }
+  }
   if (s.onGround) {
     const slope = (hF - hR) / 2.6;
     const vSurf = vfNow * slope;
@@ -110,14 +131,19 @@ export function stepCar(s, c, dt, city) {
     }
   }
 
-  // ── walls ──
+  s.wallHit = hit;
+  return hit;
+}
+
+function collideWalls(s, city) {
   let hit = 0;
+  const nfx = Math.sin(s.yaw), nfz = Math.cos(s.yaw);
   city.walls(s.x, s.z, 3.2, _walls);
   if (_walls.length) {
     for (const off of [1.35, 0, -1.35]) {
       const cx = s.x + nfx * off, cz = s.z + nfz * off, r = CAR.radius;
       for (const b of _walls) {
-        if (s.y > b.h) continue;
+        if (s.y > b.h - 0.3 || s.y + 1.3 < (b.base || 0)) continue;
         const px = clamp(cx, b.x0, b.x1), pz = clamp(cz, b.z0, b.z1);
         let dx = cx - px, dz = cz - pz, d = Math.hypot(dx, dz);
         let nx, nz, pen;
@@ -138,7 +164,6 @@ export function stepCar(s, c, dt, city) {
       }
     }
   }
-  s.wallHit = hit;
   return hit;
 }
 
@@ -181,7 +206,9 @@ export class PlayerView {
       this.h.body.position.y = hv * 0.06;
     }
     // airborne: the whole car pitches with the arc
-    g.rotation.x = s.onGround ? 0 : clamp(-s.vy * 0.02, -0.35, 0.35);
+    this.airP = damp(this.airP || 0, s.onGround ? 0 : clamp(-s.vy * 0.015, -0.3, 0.3) + (s.pitch || 0), 9, dt);
+    this.airR = damp(this.airR || 0, s.onGround ? 0 : -s.steer * 0.3, 6, dt);
+    g.rotation.x = this.airP; g.rotation.z = this.airR;
     // wheels
     this.spin += (vf / 0.31) * dt;
     for (const w of this.h.wheels) w.rotation.x = this.spin;

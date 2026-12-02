@@ -45,6 +45,7 @@ export class City {
     this.dynamic = [];        // ramps and roadblock pieces the game adds
     this.destroyed = new Set();
     this.deadLamps = [];
+    this.razed = new Set();     // buildings blown up this run
     this.pools = {};
   }
 
@@ -70,7 +71,10 @@ export class City {
   chunk(i, j) {
     const k = this.key(i, j);
     let c = this.chunks.get(k);
-    if (!c) { c = this.generate(i, j); this.chunks.set(k, c); }
+    if (!c) {
+      c = this.generate(i, j); this.chunks.set(k, c);
+      c.buildings.forEach((b, n) => { b.id = k + "b" + n; if (this.razed.has(b.id)) b.dead = true; });
+    }
     return c;
   }
 
@@ -629,6 +633,7 @@ export class City {
     // buildings
     let n = 0;
     for (const c of this.visible) for (const b of c.buildings) {
+      if (b.dead) continue;
       if (n >= this.buildings.instanceMatrix.count) break;
       const base = b.upper ? b.base : 0, h = b.h - base;
       m4.compose(p3.set((b.x0 + b.x1) / 2, base, (b.z0 + b.z1) / 2), q.identity(), s3.set(b.x1 - b.x0, h, b.z1 - b.z0));
@@ -672,6 +677,7 @@ export class City {
     // signs
     let sn = 0;
     for (const c of this.visible) for (const sg of c.signs) {
+      if (sg.dead) continue;
       if (sn >= this.signs.instanceMatrix.count) break;
       // blades stand perpendicular to the wall, flat signs lie on it
       const yaw = Math.atan2(sg.nx, sg.nz) + (sg.blade ? Math.PI / 2 : 0);
@@ -707,8 +713,28 @@ export class City {
   /* Building footprints that could touch a circle. */
   walls(x, z, r, out = []) {
     out.length = 0;
-    this.near(x, z, c => { for (const b of c.buildings) if (!b.upper && x + r > b.x0 && x - r < b.x1 && z + r > b.z0 && z - r < b.z1) out.push(b); });
+    this.near(x, z, c => { for (const b of c.buildings) if (!b.dead && x + r > b.x0 && x - r < b.x1 && z + r > b.z0 && z - r < b.z1) out.push(b); });
     return out;
+  }
+  /* Blow a building away: it, any tower standing on it, its signs and
+     roof clutter. Remembered for the run so it stays gone. */
+  raze(b) {
+    const c = this.chunks.get(b.id.split("b")[0]);
+    const hit = [b];
+    if (c) for (const o of c.buildings) if (o !== b && !o.dead && o.x0 < b.x1 && o.x1 > b.x0 && o.z0 < b.z1 && o.z1 > b.z0 && (o.upper || b.upper)) hit.push(o);
+    for (const o of hit) { o.dead = true; this.razed.add(o.id); }
+    if (c) {
+      for (const sg of c.signs) if (sg.x > b.x0 - 1.5 && sg.x < b.x1 + 1.5 && sg.z > b.z0 - 1.5 && sg.z < b.z1 + 1.5) sg.dead = true;
+      c.props.forEach((p, idx) => { if (p.roof && p.x > b.x0 && p.x < b.x1 && p.z > b.z0 && p.z < b.z1) this.destroyed.add(p.id || (c.i + "," + c.j + "," + idx)); });
+    }
+    this.rebuild();
+    return hit;
+  }
+  /* Highest surface at or just below y: road, ramp, or a roof. */
+  surfaceAt(x, z, y) {
+    let h = this.groundAt(x, z);
+    this.near(x, z, c => { for (const b of c.buildings) if (!b.dead && b.h <= y + 0.6 && b.h > h && x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1) h = b.h; });
+    return h;
   }
   /* Ground height under a point: the road, or a ramp's slope. */
   groundAt(x, z) {
