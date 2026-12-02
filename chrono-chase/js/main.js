@@ -250,6 +250,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) { sav
 /* ── smashing props ──────────────────────────────────────────────────────── */
 const HEAVY = { streetlamp: 0.8, traffic_light: 0.78, bus_stop: 0.72, phone_booth: 0.8, vending: 0.78, planter_tree: 0.74, barrier: 0.82 };
 const _props = [];
+const PROP_H = { barrier: 1.0, jersey: 0.9, spike_strip: 0.2, cone: 0.6, bollard: 0.9, bench: 0.8, hydrant: 0.8, trash_can: 1.0, mailbox: 1.1, newspaper_box: 1.1 };
 const PROP_DMG = { cone: 2, bollard: 2, parking_meter: 2, street_sign: 2, hydrant: 2, trash_can: 2, mailbox: 2, newspaper_box: 2, stop_sign: 2,
   bench: 4, vending: 4, phone_booth: 4, barrier: 4, planter_tree: 5, jersey: 6, streetlamp: 6, traffic_light: 6, bus_stop: 6 };
 const forMission = p => G.missions.active.some(m => !m.complete && (m.id === "smash" || (m.id === "stopsigns" && p.type === "stop_sign") || (m.id === "hydrants" && p.type === "hydrant")));
@@ -273,7 +274,7 @@ function propCollisions(c) {
   const sp = Math.hypot(c.vx, c.vz);
   city.propsNear(c.x, c.z, 1.5, _props);
   for (const p of _props) {
-    if (c.y > 2.5) continue;
+    if (c.y > (PROP_H[p.type] || 2.5)) continue;
     if (p.spikes) {
       if (!p.popped) { p.popped = true; G.damage(12, "spikes"); c.vx *= 0.7; c.vz *= 0.7; G.hud.callout("SPIKES", "bad"); fx.spark(c.x, 0.3, c.z, 14); }
       continue;

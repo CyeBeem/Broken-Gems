@@ -135,10 +135,10 @@ export class Police {
     this.spawnT -= dt;
     const ground = this.units.filter(u => !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.parked).length;
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
-    const wantGround = Math.min(22, 2 + Math.floor(stars * 0.55));
+    const wantGround = Math.min(24, 4 + Math.floor(stars * 0.6));
     const wantAir = stars >= 6 ? Math.min(5, 1 + Math.floor((stars - 6) / 9)) : 0;
     if (this.spawnT <= 0) {
-      this.spawnT = lerp(2.6, 1.1, clamp(stars / 40, 0, 1));
+      this.spawnT = lerp(ground < 3 ? 0.8 : 2.2, 1.0, clamp(stars / 40, 0, 1));
       if (ground < wantGround) {
         const t = this.pick(this.rosterFor(stars, false));
         const at = t && this.spawnPoint(p, false);
@@ -286,7 +286,22 @@ export class Police {
   }
 
   // ── ground brain ──────────────────────────────────────────────────────────
+  /* Is the straight line from a to b free of buildings? */
+  losClear(ax, az, bx, bz) {
+    for (let k = 1; k < 6; k++) {
+      const t = k / 6;
+      if (this.g.city.walls(ax + (bx - ax) * t, az + (bz - az) * t, 0.8, _walls).length) return false;
+    }
+    return true;
+  }
   target(u, p) {
+    const psp = Math.hypot(p.vx, p.vz);
+    // a slow player gets surrounded: each unit takes a side
+    if (u.dist < 28 && psp < 12 && !u.parked) {
+      // left, right, ahead, behind -- close enough to be touching
+      const slot = u.id % 4, a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][slot], r = slot < 2 ? 1.9 : 4.4;
+      return { x: p.x + Math.sin(a) * r, z: p.z + Math.cos(a) * r, box: true };
+    }
     if (u.mode === "intercept") {
       // aim for where the player will be, along the road they are on
       const sp = Math.hypot(p.vx, p.vz), d = u.dist;
@@ -316,7 +331,7 @@ export class Police {
     const sameX = city.onRoadX(u.z) && city.onRoadX(T.z) && Math.abs(city.roadLine(u.z) - city.roadLine(T.z)) < 1;
     const dT = Math.hypot(T.x - u.x, T.z - u.z);
     let turnAhead = false, wpDist = 99;
-    if (dT < 24 || sameZ || sameX || u.hover && dT < 60) { aimX = T.x; aimZ = T.z; u.wp = null; }
+    if ((dT < 24 || u.hover && dT < 60) && this.losClear(u.x, u.z, T.x, T.z) || sameZ || sameX) { aimX = T.x; aimZ = T.z; u.wp = null; }
     else {
       // plan: next junction, then which way out of it
       const inX = city.onRoadX(u.z), inZ = city.onRoadZ(u.x);
@@ -341,7 +356,8 @@ export class Police {
           if ((u.wp.x - u.x) * dirX < 2) u.wp.x += dirX * P;
         } else {
           // off the road (pushed into a plaza): head for the nearest junction
-          u.wp = { x: city.roadLine(u.x), z: city.roadLine(u.z) };
+          const dx = Math.abs(u.x - city.roadLine(u.x)), dz = Math.abs(u.z - city.roadLine(u.z));
+          u.wp = dx < dz ? { x: city.roadLine(u.x), z: u.z + fz * 6 } : { x: u.x + fx * 6, z: city.roadLine(u.z) };
         }
       }
       aimX = u.wp.x; aimZ = u.wp.z;
@@ -353,21 +369,35 @@ export class Police {
       turnAhead = outZ !== nowZ;
     }
     // steer
-    const want = Math.atan2(aimX - u.x, aimZ - u.z);
+    let want = Math.atan2(aimX - u.x, aimZ - u.z);
+    if (city.walls(u.x + fx * 7, u.z + fz * 7, 0.9, _walls).length) {
+      const onZ = Math.abs(u.x - city.roadLine(u.x)) < Math.abs(u.z - city.roadLine(u.z));
+      const rx = onZ ? city.roadLine(u.x) : u.x + fx * 10, rz = onZ ? u.z + fz * 10 : city.roadLine(u.z);
+      want = Math.atan2(rx - u.x, rz - u.z);
+      u.wp = null;
+    }
     const err = wrapAngle(want - u.yaw);
     u.steer = damp(u.steer, clamp(err * 2.4, -1, 1), 8, dt);
     const sp = Math.hypot(u.vx, u.vz);
     let vf = u.vx * fx + u.vz * fz, vs = u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw);
     // speed plan
-    const top = def.speed;
+    const light = (def.mass || 1) < 2.5 && (u.role === "car" || u.role === "moto" || u.hover);
+    const top = light ? Math.max(def.speed, 54.5) : def.speed;
     let targetV = top;
     if (turnAhead) { const turnV = 17, brakeD = Math.max(0, (vf * vf - turnV * turnV) / (2 * 18)) + 6; if (wpDist < brakeD) targetV = turnV; }
     if (Math.abs(err) > 1.2) targetV = Math.min(targetV, 12);
     if (keepBack && u.dist < keepBack) targetV = u.dist < keepBack * 0.7 ? -6 : 4;
     // a unit that has fallen well behind pushes harder to close the gap
     if (u.dist > 80 && !keepBack) targetV *= 1.22;
-    // ram the player when close behind
-    if (u.dist < 30 && Math.abs(err) < 0.4) targetV = top * 1.05;
+    const psp = Math.hypot(p.vx, p.vz);
+    // brake in time to arrive at the player's speed rather than plough through
+    const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
+    if (T.box) targetV = Math.min(top, dT * 2.2, arrive);                 // ease into a slot beside the car
+    else if (u.dist < 30 && psp > 15 && Math.abs(err) < 0.4) targetV = top * 1.05;   // ram a moving car
+    else targetV = Math.min(targetV, arrive * 1.15);
+    // ahead of the player on their road and facing them: stop across it
+    const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
+    if (ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
     if (vf < targetV) vf = Math.min(targetV, vf + def.accel * dt);
     else vf = Math.max(targetV, vf - 22 * dt);
     // yaw and grip, like the player's car but simpler
