@@ -21,7 +21,7 @@ export const CAR = {
   driftOnSpeed: [13, 23],  // speed band where drifting starts to kick in
   driftOnSteer: [0.42, 0.82],
   yawRateLow: 2.3, yawRateHigh: 1.25,
-  rocketThrust: 34, rocketSpool: 0.18,
+  rocketThrust: 34, rocketSpool: 0.09,
   radius: 0.92, length: 4.26, width: 1.72,
   hp: 100
 };
@@ -65,7 +65,7 @@ export const UNITS = {
   suv:          { unlock: 3,  role: "car",   speed: 44, accel: 12, mass: 2.0, hp: 80,  grip: 7,   react: 0.7,  name: "Patrol SUV" },
   moto:         { unlock: 4,  role: "moto",  speed: 54, accel: 18, mass: 0.6, hp: 25,  grip: 9,   react: 0.5,  name: "Motor Unit" },
   interceptor:  { unlock: 5,  role: "car",   speed: 55, accel: 17, mass: 1.5, hp: 60,  grip: 8.5, react: 0.55, name: "Interceptor" },
-  heli:         { unlock: 6,  role: "heli",  speed: 50, accel: 9,  mass: 3,   hp: 140, name: "Air Unit" },
+  heli:         { unlock: 4,  role: "heli",  speed: 50, accel: 9,  mass: 3,   hp: 140, name: "Air Unit" },
   van:          { unlock: 7,  role: "car",   speed: 40, accel: 10, mass: 2.6, hp: 110, grip: 6,   react: 0.75, name: "Transit Van" },
   unmarked:     { unlock: 8,  role: "car",   speed: 54, accel: 16, mass: 1.5, hp: 60,  grip: 8.5, react: 0.5,  name: "Unmarked" },
   pickup:       { unlock: 9,  role: "car",   speed: 45, accel: 12, mass: 2.2, hp: 90,  grip: 7,   react: 0.65, name: "Pickup" },

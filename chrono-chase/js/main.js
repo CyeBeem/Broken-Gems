@@ -101,6 +101,7 @@ G.say = (text, kind) => G.hud.callout(text, kind || "trick");
 G.shake = n => cam.shake(n);
 G.damage = (amount, kind) => {
   if (G.mode !== "play" || G.stop || G.stalled > 0) return;
+  amount *= 0.5;
   G.hp = Math.max(0, G.hp - amount);
   G.lastHurt = G.runTime; G.lastDanger = G.runTime;
   G.dmgFlash = Math.min(1, G.dmgFlash + amount / 25);
@@ -309,11 +310,11 @@ function unstick(c, ctl, dt, sp) {
     if (c.y < b.h - 0.3 && c.y + 1.3 > (b.base || 0) && c.x > b.x0 + 0.1 && c.x < b.x1 - 0.1 && c.z > b.z0 + 0.1 && c.z < b.z1 - 0.1) inside = b;
   G.stuckIn = inside ? (G.stuckIn || 0) + dt : 0;
   G.pushT = ctl.throttle > 0.5 && sp < 1.5 && !(G.stalled > 0) ? (G.pushT || 0) + dt : 0;
-  if (inside && G.stuckIn > 0.3) { razeBuilding(inside, c); G.stuckIn = 0; return; }
+  if (inside && G.stuckIn > 0.3) { for (const b of city.walls(c.x, c.z, 2.4).filter(b => c.y < b.h && c.y + 1.3 > (b.base || 0))) razeBuilding(b, c); G.stuckIn = 0; return; }
   if (G.pushT > 1.6) {
     G.pushT = 0;
-    const near = city.walls(c.x, c.z, 2.4).find(b => c.y < b.h && c.y + 1.3 > (b.base || 0));
-    if (near) { razeBuilding(near, c); return; }
+    const hits = city.walls(c.x, c.z, 2.6).filter(b => !b.dead && c.y < b.h && c.y + 1.3 > (b.base || 0));
+    if (hits.length) { for (const b of hits) if (!b.dead) razeBuilding(b, c); return; }
     city.propsNear(c.x, c.z, 2.5, _props).slice().forEach(p => smash(p, (p.x - c.x) * 3, 8, (p.z - c.z) * 3, true));
   }
 }
@@ -355,7 +356,7 @@ function copContacts(c) {
       let hitV = 0, touching = false;
       for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
         const ax = c.x + fx_ * a, az = c.z + fz * a, bx = u.x + ufx * b, bz = u.z + ufz * b;
-        const ex = ax - bx, ez = az - bz, ed = Math.hypot(ex, ez), m = 1.0 + u.rad;
+        const ex = ax - bx, ez = az - bz, ed = Math.hypot(ex, ez), m = 0.92 + u.rad;
         if (ed < m + 0.25) touching = true;
         if (ed >= m || ed < 1e-4) continue;
         const nx = ex / ed, nz = ez / ed, pen = m - ed;
@@ -469,7 +470,7 @@ function step(dt) {
     if (st.t >= st.len) G.stop = null;
   }
   // the beat of a ramp jump: time sags, then catches up
-  if (G.slowmo) { G.slowmo.t += dt; ts *= 0.35 + 0.65 * smooth(0.1, 0.8, G.slowmo.t); if (G.slowmo.t > 0.8) G.slowmo = null; }
+  if (G.slowmo) { G.slowmo.t += dt; if (G.slowmo.t > 0.8) G.slowmo = null; }
   if (G.mode === "dying") ts = 0.25;
   const wdt = dt * ts;
   const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };

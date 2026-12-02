@@ -119,7 +119,7 @@ export class Police {
       jukeCd: 0, nearCd: 0, closeT: 0, parked: !!opts.parked, age: 0, warpT: 6 + this.r() * 4,
       len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono"
     };
-    u.rad = Math.max(1.0, u.wid * 0.55);
+    u.rad = Math.max(0.85, u.wid * 0.5);
     if (!air && !u.parked) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }
     this.units.push(u);
     return u;
@@ -135,10 +135,10 @@ export class Police {
     this.spawnT -= dt;
     const ground = this.units.filter(u => !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.parked).length;
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
-    const wantGround = Math.min(24, 4 + Math.floor(stars * 0.6));
-    const wantAir = stars >= 6 ? Math.min(5, 1 + Math.floor((stars - 6) / 9)) : 0;
+    const wantGround = Math.min(32, 4 + Math.floor(stars * 1.0));
+    const wantAir = stars >= 4 ? Math.min(6, 1 + Math.floor((stars - 4) / 7)) : 0;
     if (this.spawnT <= 0) {
-      this.spawnT = lerp(ground < 3 ? 0.8 : 2.2, 1.0, clamp(stars / 40, 0, 1));
+      this.spawnT = lerp(ground < 3 ? 0.8 : 1.8, 0.6, clamp(stars / 30, 0, 1));
       if (ground < wantGround) {
         const t = this.pick(this.rosterFor(stars, false));
         const at = t && this.spawnPoint(p, false);
@@ -260,6 +260,11 @@ export class Police {
   // ── the frame ─────────────────────────────────────────────────────────────
   update(dt, cdt, p, stars) {
     this.record(p, dt);
+    const slow = Math.hypot(p.vx, p.vz) < 12;
+    const near = this.units.filter(u => !u.gone && !u.wreck && !u.parked && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 30)
+      .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
+    for (const u of this.units) u.slot = -1;
+    if (slow) near.slice(0, 4).forEach((u, k) => { u.slot = k; });
     this.director(cdt, stars, p);
     const city = this.g.city;
     for (const u of this.units) {
@@ -298,8 +303,9 @@ export class Police {
     const psp = Math.hypot(p.vx, p.vz);
     // a slow player gets surrounded: each unit takes a side
     if (u.dist < 28 && psp < 12 && !u.parked) {
-      // left, right, ahead, behind -- close enough to be touching
-      const slot = u.id % 4, a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][slot], r = slot < 2 ? 1.9 : 4.4;
+      // left, right, ahead, behind -- pushed in tight; extras go for the car itself
+      if (u.slot < 0) return { x: p.x, z: p.z, box: true };
+      const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][u.slot], r = u.slot < 2 ? 1.5 : 3.6;
       return { x: p.x + Math.sin(a) * r, z: p.z + Math.cos(a) * r, box: true };
     }
     if (u.mode === "intercept") {
@@ -392,12 +398,19 @@ export class Police {
     const psp = Math.hypot(p.vx, p.vz);
     // brake in time to arrive at the player's speed rather than plough through
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
-    if (T.box) targetV = Math.min(top, dT * 2.2, arrive);                 // ease into a slot beside the car
+    if (T.box) targetV = Math.min(top, Math.max(2.5, dT * 2.2), arrive);  // ease in, and keep leaning on the car
     else if (u.dist < 30 && psp > 15 && Math.abs(err) < 0.4) targetV = top * 1.05;   // ram a moving car
     else targetV = Math.min(targetV, arrive * 1.15);
     // ahead of the player on their road and facing them: stop across it
     const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
     if (ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
+    if (u.revT > 0) {
+      u.revT -= dt; targetV = -9;
+      u.steer = damp(u.steer, -clamp(err * 2.4, -1, 1), 10, dt);      // back the nose round toward the target
+    } else {
+      u.stuckT = Math.abs(vf) < 1.2 && targetV > 3 ? (u.stuckT || 0) + dt : 0;
+      if (u.stuckT > 1.0 || (Math.abs(err) > 2.3 && u.dist < 18 && !T.box)) { u.revT = 1.2; u.stuckT = 0; }
+    }
     if (vf < targetV) vf = Math.min(targetV, vf + def.accel * dt);
     else vf = Math.max(targetV, vf - 22 * dt);
     // yaw and grip, like the player's car but simpler
@@ -585,6 +598,7 @@ export class Police {
   pose(u, dt, vf) {
     const o = u.obj;
     o.position.set(u.x, u.y, u.z);
+    o.rotation.order = "YXZ";
     o.rotation.set(u.tilt ? u.tilt.x : 0, u.yaw, u.tilt ? u.tilt.z : 0);
     u.spin = (u.spin || 0) + (vf / ((u.def.wheelR) || 0.4)) * dt;
     for (const w of u.h.wheels) { w.quaternion.copy(w.userData.base); w.rotateX(u.spin); }

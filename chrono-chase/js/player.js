@@ -183,6 +183,7 @@ export class PlayerView {
     this.h = h;
     this.group = new THREE.Group();
     this.group.add(h.root);
+    this.group.rotation.order = "YXZ";     // yaw, then pitch and roll about the car's own axes
     this.pitch = new Spring(0, 2.2); this.roll = new Spring(0, 2.0); this.heave = new Spring(0, 2.6);
     this.spin = 0; this.popup = 0;
     this.lastVf = 0; this.lastVs = 0;
