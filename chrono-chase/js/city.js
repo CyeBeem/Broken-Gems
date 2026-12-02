@@ -396,6 +396,7 @@ export class City {
             spotL += vec3(0.85, 0.92, 1.0) * (1.0 - smoothstep(uSpots[k].z * 0.75, uSpots[k].z, d)) * uSpots[k].w;
           }
           diffuseColor.rgb = alb;
+          copL = copL / (1.0 + max(copL.r, max(copL.g, copL.b)) * 0.5);
           vec3 fakeLight = lampL + headL + copL + spotL;
           vec3 fakeSpec = (r1 + r2) * 0.5;
           // shop-front light spilling onto the wet pavement under the buildings
@@ -552,7 +553,9 @@ export class City {
             copW += (vec3(1.0, 0.05, 0.1) * on + vec3(0.1, 0.25, 1.0) * on2) * pow(max(0.0, 1.0 - d / 22.0), 2.0) * (1.0 - vWorld.y / 14.0);
           }
           diffuseColor.rgb = fac;
-          vec3 bEmit = wcol * 0.95 + copW * 0.9;`)
+          // many cops add up: soft-cap the wash so a crowd still flashes instead of saturating
+          copW = copW / (1.0 + max(copW.r, max(copW.g, copW.b)) * 0.9);
+          vec3 bEmit = wcol * 0.95 + copW * 0.8;`)
         .replace("#include <roughnessmap_fragment>", "float roughnessFactor = rgh;")
         .replace("#include <metalnessmap_fragment>", "float metalnessFactor = mtl;")
         .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
