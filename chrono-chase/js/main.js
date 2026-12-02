@@ -162,7 +162,7 @@ function freshRun() {
   const i = Math.floor(Math.random() * 40 - 20), j = Math.floor(Math.random() * 40 - 20);
   G.car = newCarState(i * P, (j + 0.5) * P - 20, 0);
   Object.assign(G, { stars: 1, heat: starHeat(1), score: 0, mult: 1 + SCORE.starMul, hp: CAR.hp, runTime: 0, distance: 0, bust: 0,
-    copsNear: 0, stop: null, sprays: [], stats: {}, lastHurt: -9, lastDanger: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null });
+    copsNear: 0, stop: null, sprays: [], stats: {}, camping: false, roofT: 0, offRoofT: 0, lastHurt: -9, lastDanger: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null });
   document.body.classList.remove("arrest");
   G.skills.reset();
   G.missions.reset();
@@ -528,6 +528,10 @@ function step(dt) {
   if (G.mode === "play") {
     // heat: being chased warms things up
     addHeat(wdt * (0.55 + G.stars * 0.03) * (1 + Math.min(1, G.copsNear / 3) * 0.6));
+    const onRoof = c.onGround && c.y > 2.6 && !city.rampAt(c.x, c.z);
+    if (onRoof) { G.roofT = (G.roofT || 0) + wdt; G.offRoofT = 0; } else { G.offRoofT = (G.offRoofT || 0) + wdt; if (G.offRoofT > 1) G.roofT = 0; }
+    if (!G.camping && G.roofT > 3) { G.camping = true; G.hud.callout("AIR SUPPORT CALLED IN", "warn"); }
+    if (G.camping && G.offRoofT > 4) { G.camping = false; G.hud.callout("AIR SUPPORT PULLING BACK", "warn"); G.police.airRetreat(); }
     // busted: four seconds touching a cop car
     if (cc.touch) { G.bust += wdt / 4; G.lastDanger = G.runTime; }
     else G.bust = Math.max(0, G.bust - wdt * 0.5);
@@ -647,7 +651,11 @@ function frame(dtReal) {
   }
   fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
+  post.U.uSurge.value = damp(post.U.uSurge.value, G.skills.boost ? 1 : 0, 5, dtReal);
   if (G.skills.boost && ts > 0) {
+    G.afterT = (G.afterT || 0) + dtReal;
+    if (G.afterT > 0.07) { G.afterT = 0; fx.afterimage(c); }
+    fx.spores(camera.position, dtReal * 40);
     G.boostFx = (G.boostFx || 0) + dtReal;
     if (G.boostFx > 0.06) { G.boostFx = 0; fx.lightning(c, U.time.value, 1); if (audio.ok && Math.random() < 0.25) audio.crackle(0.08); }
   }

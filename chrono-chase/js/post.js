@@ -72,7 +72,7 @@ export class Post {
       uVignette: { value: 0.32 }, uDamage: { value: 0 }, uFlash: { value: 0 }, uFlashCol: { value: new THREE.Color(1, 1, 1) },
       uSat: { value: 1.08 }, uBoost: { value: 0 },
       uStop: { value: new THREE.Vector4(0.5, 0.5, 0, 0) },      // centre x, y, progress, mode (1 warp, 2 rewind)
-      uCountdown: { value: 0 }
+      uCountdown: { value: 0 }, uSurge: { value: 0 }
     };
     this.mFinal = new THREE.ShaderMaterial({ uniforms: this.U, vertexShader: VERT, fragmentShader: FINAL });
     this.resize(+new URLSearchParams(location.search).get("w") || innerWidth, +new URLSearchParams(location.search).get("h") || innerHeight);
@@ -146,7 +146,7 @@ export class Post {
 
 const FINAL = `
   uniform sampler2D tScene; uniform sampler2D tBloom;
-  uniform float uBloom, uExposure, uTime, uRadial, uChroma, uGrain, uVignette, uDamage, uFlash, uSat, uBoost, uCountdown;
+  uniform float uBloom, uExposure, uTime, uRadial, uChroma, uGrain, uVignette, uDamage, uFlash, uSat, uBoost, uCountdown, uSurge;
   uniform vec3 uFlashCol; uniform vec2 uRes; uniform vec4 uStop;
   varying vec2 vUv;
 
@@ -221,6 +221,12 @@ const FINAL = `
       if (mode > 1.5) col += (rnd(vUv * uRes) - 0.5) * 0.12 * held + tint * 0.04 * sin(vUv.y * uRes.y * 1.5) * held;
     }
 
+    // Surge: the world goes cold and electric blue
+    if (uSurge > 0.001) {
+      float lum = dot(col, vec3(0.299, 0.587, 0.114));
+      vec3 blue = vec3(lum * 0.55, lum * 0.9, lum * 1.45) + vec3(0.0, 0.015, 0.05);
+      col = mix(col, blue, uSurge * 0.65);
+    }
     // vignette, damage, flashes
     float v = smoothstep(0.95, 0.25, length(ctr * vec2(1.0, 0.85)));
     col *= mix(1.0, v, uVignette + uBoost * 0.25);

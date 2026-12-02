@@ -131,11 +131,26 @@ export class Police {
     u.gone = true;
   }
 
+  /* Leaving the roof: the air support peels away and the ground units surge. */
+  airRetreat() {
+    for (const u of this.units) if (u.camp) u.retreat = true;
+    this.bonusT = 40; this.spawnT = 0;
+  }
   director(dt, stars, p) {
     this.spawnT -= dt;
     const ground = this.units.filter(u => !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.parked).length;
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
-    const wantGround = Math.min(32, 4 + Math.floor(stars * 1.0));
+    this.bonusT = Math.max(0, (this.bonusT || 0) - dt);
+    const wantGround = Math.min(38, 4 + Math.floor(stars * 1.0) + (this.bonusT > 0 ? 6 : 0));
+    if (this.g.camping) {
+      const campers = this.units.filter(u => u.camp && !u.gone && !u.wreck && !u.retreat).length;
+      this.campT = (this.campT || 0) - dt;
+      if (campers < 3 && this.campT <= 0 && this.need("attackheli")) {
+        const at = this.spawnPoint(p, true);
+        if (at) { const u = this.spawn("attackheli", at); if (u) { u.camp = true; u.fireT = 1.5; } }
+        this.campT = 2.5;
+      } else if (!this.templates.attackheli) this.need("attackheli");
+    }
     const wantAir = stars >= 4 ? Math.min(6, 1 + Math.floor((stars - 4) / 7)) : 0;
     if (this.spawnT <= 0) {
       this.spawnT = lerp(ground < 3 ? 0.8 : 1.8, 0.6, clamp(stars / 30, 0, 1));
@@ -241,10 +256,11 @@ export class Police {
     });
   }
   shell(x, z, delay, radius, damage, from) {
-    const mk = this.g.fx.marker(x, z, radius, delay);
+    const mk = this.g.fx.marker(x, z, radius, delay, this.g.city.surfaceAt(x, z, 999));
     this.shots.push({ kind: "shell", x, z, t: delay, radius, damage, mk, from });
   }
   bullet(u, tx, ty, tz, dmg, spread, color) {
+    ty += this.g.car.y || 0;
     const dx = tx - u.x, dz = tz - u.z, dy = ty - (u.y + 1.5), d = Math.hypot(dx, dy, dz) || 1;
     const sp = 260;
     this.shots.push({ kind: "bullet", x: u.x, y: u.y + 1.5, z: u.z, vx: dx / d * sp + (this.r() - 0.5) * spread, vy: dy / d * sp, vz: dz / d * sp + (this.r() - 0.5) * spread, t: 0.8, dmg, color });
@@ -522,7 +538,13 @@ export class Police {
   heliStep(u, dt, p) {
     const T = this.perceived(0.4) || p;
     const behind = Math.atan2(p.vx, p.vz);
-    const tx = T.x - Math.sin(behind) * 18, tz = T.z - Math.cos(behind) * 18, ty = u.type === "heavyheli" ? 30 : 24;
+    let tx = T.x - Math.sin(behind) * 18, tz = T.z - Math.cos(behind) * 18, ty = (u.type === "heavyheli" ? 30 : 24) + Math.max(0, p.y);
+    if (u.retreat) {
+      // climb out and away, then gone
+      const ax = u.x - p.x, az = u.z - p.z, ad = Math.hypot(ax, az) || 1;
+      tx = u.x + ax / ad * 60; tz = u.z + az / ad * 60; ty = u.y + 20;
+      if (u.dist > 220 || u.y > 120) { this.despawn(u); return; }
+    }
     const k = u.def.accel;
     u.vx += clamp((tx - u.x) * 0.8 - u.vx, -k, k) * dt * 1.5;
     u.vz += clamp((tz - u.z) * 0.8 - u.vz, -k, k) * dt * 1.5;
@@ -537,7 +559,7 @@ export class Police {
     u.tilt = { x: clamp((u.vx * Math.sin(u.yaw) + u.vz * Math.cos(u.yaw)) * 0.012, -0.3, 0.3), z: clamp(-(u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw)) * 0.01, -0.3, 0.3) };
     // searchlight on the player
     u.spot = { x: damp(u.spot ? u.spot.x : p.x, p.x, 3, dt), z: damp(u.spot ? u.spot.z : p.z, p.z, 3, dt) };
-    if (u.def.guns || u.def.rockets) {
+    if ((u.def.guns || u.def.rockets) && !u.retreat) {
       u.fireT -= dt;
       if (u.fireT <= 0 && u.dist < 90) {
         if (u.def.rockets) { for (let k = 0; k < 2; k++) this.shell(p.x + p.vx * 1.2 + (this.r() - 0.5) * 6, p.z + p.vz * 1.2 + (this.r() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u); u.fireT = 4; }
@@ -664,9 +686,10 @@ export class Police {
           if (s.t < 0.5) fx.rib.add([{ x: s.x, y: 2 + s.t * 120, z: s.z }, { x: s.x, y: s.t * 120, z: s.z }], 0.22, 3, 1.6, 0.6, 1);
           return true;
         }
-        fx.explosion(s.x, 0, s.z, s.radius / 6);
+        const sy = this.g.city.surfaceAt(s.x, s.z, 999);
+        fx.explosion(s.x, sy, s.z, s.radius / 6);
         this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 6);
-        this.blast(s.x, s.z, s.radius, s.damage, p);
+        this.blast(s.x, s.z, s.radius, s.damage, p, sy);
         return false;
       }
       if (s.kind === "cannon") {
@@ -693,9 +716,9 @@ export class Police {
       return s.t > 0;
     });
   }
-  blast(x, z, r, dmg, p) {
+  blast(x, z, r, dmg, p, y = 0) {
     const d = Math.hypot(p.x - x, p.z - z);
-    if (d < r && p.y < 6) { this.g.damage(dmg * (1 - d / r * 0.6), "blast"); this.g.knock(p.x - x, p.z - z, (1 - d / r) * 14); }
+    if (d < r && Math.abs(p.y - y) < 6) { this.g.damage(dmg * (1 - d / r * 0.6), "blast"); this.g.knock(p.x - x, p.z - z, (1 - d / r) * 14); }
     for (const u of this.units) if (!u.gone && !u.wreck && !AIR_ROLES.has(u.role)) {
       const du = Math.hypot(u.x - x, u.z - z);
       if (du < r) u.hp -= dmg * 1.6 * (1 - du / r);

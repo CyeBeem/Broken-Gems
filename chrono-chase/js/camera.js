@@ -32,7 +32,7 @@ export class ChaseCam {
     this.yaw = this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-(3.2 + speed * 0.04) * dt));
 
     const boost = ctx.boost ? 1 : 0;
-    const dist = 6.6 + speed * 0.035 + boost * 0.8 + (s.onGround ? 0 : 1.2);
+    const dist = 6.6 + speed * 0.035 - boost * 1.6 + (s.onGround ? 0 : 1.2);
     const height = 2.15 + speed * 0.012 + (s.onGround ? 0 : 0.9);
     // the camera rides on an offset from the car, smoothed -- so it never
     // falls behind at speed, but still swings and floats
@@ -64,7 +64,7 @@ export class ChaseCam {
     const lookAhead = 3.5 + speed * 0.06;
     this.look.set(s.x + Math.sin(vyaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(vyaw) * lookAhead + this.lag.z);
 
-    this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 9 + (ctx.warpKick || 0) * 34, 4, dt);
+    this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 18 + (ctx.warpKick || 0) * 34, 4, dt);
     this.cam.fov = this.fov;
 
     this.shakeAmt = damp(this.shakeAmt, 0, 5, dt);

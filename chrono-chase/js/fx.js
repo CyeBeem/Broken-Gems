@@ -365,10 +365,21 @@ export class FX {
   }
 
   /* Pulsing ring where a shell is about to land. */
-  marker(x, z, r, t) {
+  /* Surge: drop an afterimage of the car. */
+  afterimage(car) { (this.after = this.after || []).push({ x: car.x, y: car.y, z: car.z, yaw: car.yaw, age: 0, life: 0.22 }); }
+  /* Surge ambience: blue motes drifting in the air around the camera. */
+  spores(cam, n) {
+    for (let k = 0; k < n * this.density; k++) {
+      const a = Math.random() * 6.28, d = 3 + Math.random() * 22;
+      this.glow.add({ x: cam.x + Math.cos(a) * d, y: Math.max(0.3, cam.y - 2 + Math.random() * 7), z: cam.z + Math.sin(a) * d,
+        vx: (Math.random() - 0.5) * 0.6, vy: 0.2 + Math.random() * 0.5, vz: (Math.random() - 0.5) * 0.6,
+        life: 2 + Math.random() * 2.5, s0: 0.05 + Math.random() * 0.08, s1: 0.02, r: 0.35, g: 1.1, b: 2.6, a: 1, shape: 0, drag: 0.2 });
+    }
+  }
+  marker(x, z, r, t, y = 0) {
     const ring = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ color: 0xff2a3a, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
     const fill = new THREE.Mesh(this.markerFill, new THREE.MeshBasicMaterial({ color: 0xff2a3a, transparent: true, opacity: 0.15, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-    for (const m of [ring, fill]) { m.position.set(x, 0.06, z); m.scale.setScalar(r); this.scene.add(m); }
+    for (const m of [ring, fill]) { m.position.set(x, y + 0.06, z); m.scale.setScalar(r); this.scene.add(m); }
     const mk = { ring, fill, t, max: t, r, x, z };
     this.markers.push(mk);
     return mk;
@@ -403,6 +414,13 @@ export class FX {
         if (m.pink) { if (n2 < 18) { this.ghosts2.setMatrixAt(n2, m4); this.ghostAlpha2.setX(n2, a); n2++; } }
         else if (n < 18) { this.ghosts.setMatrixAt(n, m4); this.ghostAlpha.setX(n, a); n++; }
       }
+    }
+    // Surge afterimages: a fading trail of copies where the car just was
+    this.after = (this.after || []).filter(a => (a.age += realDt) < a.life);
+    for (const a of this.after) {
+      if (n >= 18) break;
+      m4.compose(TMP.set(a.x, a.y, a.z), q.setFromAxisAngle(up, a.yaw), one);
+      this.ghosts.setMatrixAt(n, m4); this.ghostAlpha.setX(n, 0.4 * (1 - a.age / a.life)); n++;
     }
     this.ghosts.count = n; this.ghosts2.count = n2;
     if (n) { this.ghosts.instanceMatrix.needsUpdate = true; this.ghostAlpha.needsUpdate = true; }
