@@ -9,6 +9,7 @@
    Materials named lightbar_red / lightbar_blue are flashed in game. */
 
 import { Node, X, Geo, roundBox, box, cylinder, lathe, torus, loft, rrect, extrude } from "../mesh.mjs";
+import { moto } from "./moto.mjs";
 import { wheel, lowerBody, archLiners, greenhouse, lightbar, headlamps, taillamps, mirrors, PI } from "./parts.mjs";
 
 // ── shared builders ─────────────────────────────────────────────────────────
@@ -60,6 +61,15 @@ function livery(b, W, z0, z1, y0, y1, mat = "paint_white", stripe = "emit_cyan")
     b.put(mat, roundBox(0.012, y1 - y0, z0 - z1, 0.005, 1), X().t(s * (W / 2 + 0.004), (y0 + y1) / 2, (z0 + z1) / 2));
     if (stripe) b.put(stripe, box(0.01, 0.035, (z0 - z1) * 1.2), X().t(s * (W / 2 + 0.012), y0 + (y1 - y0) * 0.35, (z0 + z1) / 2 - 0.05));
   }
+}
+/* A windscreen lying on a raked face from (yTop, zTop) down to (yBot, zBot),
+   with a black frame round it, set just proud of the body. */
+function rakedGlass(b, w, yTop, zTop, yBot, zBot, out = 0.012) {
+  const dy = yTop - yBot, dz = zTop - zBot, len = Math.hypot(dy, dz), ang = Math.atan2(dz, dy);
+  const ny = -Math.sin(ang), nz = Math.cos(ang);          // face normal after rx(ang)
+  const cy = (yTop + yBot) / 2, cz = (zTop + zBot) / 2;
+  b.put("plastic_black", roundBox(w + 0.08, len * 0.94 + 0.08, 0.02, 0.03, 1), X().rx(ang).t(0, cy + ny * out * 0.5, cz + nz * out * 0.5));
+  b.put("glass", roundBox(w, len * 0.94, 0.02, 0.03, 1), X().rx(ang).t(0, cy + ny * out, cz + nz * out));
 }
 function plate(b, z, y) { b.put("sign_white", box(0.34, 0.1, 0.01), X().t(0, y, z)); }
 
@@ -150,13 +160,18 @@ function van() {
     [r + 0.3, W, 0.34, 1.25, 0.06, 0.12, 0.02], [r + 0.05, W, 0.38, 1.24, 0.06, 0.1, 0.01], [r, W * 0.98, 0.44, 1.22, 0.05, 0.08, 0.01]
   ];
   const c = roadCar("van", { L, W, H: 2.45, wr: 0.38, axles: [1.85, -1.75], paint: "paint_white", lower, lamps: true, tailY: 1.05 });
-  // tall box body with the windscreen raked into the front
+  // one tall body: box behind, the front raked down to the bonnet
   c.b.put("paint_white", loft([
-    { z: f - 0.95, pts: rrect(W - 0.02, 1.2, 2.35, 0.02, 0.14, 3) },
-    { z: r + 0.02, pts: rrect(W - 0.02, 1.2, 2.35, 0.02, 0.14, 3) }
+    { z: r + 0.02, pts: rrect(W - 0.02, 1.2, 2.35, 0.02, 0.14, 3) },
+    { z: 1.55, pts: rrect(W - 0.02, 1.2, 2.35, 0.02, 0.14, 3) },
+    { z: 1.75, pts: rrect(W - 0.03, 1.2, 2.3, 0.02, 0.12, 3) },
+    { z: f - 0.42, pts: rrect(W * 0.97, 1.2, 1.27, 0.02, 0.05, 3) }
   ]));
-  c.b.put("glass", greenhouse([[f - 0.45, W * 0.94, W * 0.88, 1.2, 1.22], [f - 0.95, W * 0.95, W * 0.92, 1.2, 2.15]], 0.06));
-  for (const s of [-1, 1]) c.b.put("glass", box(0.02, 0.42, 0.9), X().t(s * (W / 2 + 0.002), 1.68, 1.1));
+  rakedGlass(c.b, W * 0.86, 2.24, 1.8, 1.32, 2.28);
+  for (const s of [-1, 1]) {
+    c.b.put("glass", roundBox(0.02, 0.5, 0.62, 0.04, 1), X().t(s * (W / 2 - 0.003), 1.78, 1.25));     // cab door window
+    c.b.put("plastic_black", box(0.02, 0.6, 0.06), X().t(s * (W / 2 - 0.004), 1.78, 0.9));           // B-pillar
+  }
   livery(c.b, W, 1.4, -2.15, 0.6, 1.3, "paint_navy");
   for (const s of [-1, 1]) c.b.put("emit_cyan", box(0.012, 0.04, 3.5), X().t(s * (W / 2 + 0.012), 1.55, -0.45));
   lightbar(c.b, 2.39, 1.2, 1.3);
@@ -207,22 +222,44 @@ function swat() {
   // armoured box truck
   const root = new Node("swat"), b = root.child("body");
   const L = 6.6, W = 2.45, f = L / 2, r = -L / 2;
-  b.put("paint_black", roundBox(W, 1.3, 2.0, 0.08, 2), X().t(0, 1.25, f - 1.0));             // cab
-  b.put("glass", greenhouse([[f - 0.05, W * 0.9, W * 0.86, 1.65, 1.67], [f - 0.35, W * 0.92, W * 0.9, 1.65, 2.25]], 0.04));
-  b.put("paint_black", roundBox(W, 0.6, 1.1, 0.06, 2), X().t(0, 2.15, f - 1.25));
-  b.put("paint_black", roundBox(W + 0.06, 2.3, 4.3, 0.1, 2), X().t(0, 1.75, r + 2.15));      // box
-  b.put("metal_dark", box(W + 0.1, 0.25, L - 0.4), X().t(0, 0.55, -0.1));                      // chassis rail
+  // cab: one loft from the back wall over the roof, down the screen, along the bonnet
+  b.put("paint_black", loft([
+    { z: f - 2.05, pts: rrect(W, 1.02, 2.5, 0.06, 0.16, 3) },
+    { z: f - 1.45, pts: rrect(W, 1.02, 2.5, 0.06, 0.16, 3) },
+    { z: f - 1.18, pts: rrect(W - 0.02, 1.02, 2.44, 0.06, 0.14, 3) },
+    { z: f - 0.76, pts: rrect(W * 0.98, 1.02, 1.6, 0.06, 0.08, 3) },
+    { z: f - 0.08, pts: rrect(W * 0.96, 1.02, 1.48, 0.06, 0.08, 3) },
+    { z: f + 0.08, pts: rrect(W * 0.9, 1.06, 1.38, 0.05, 0.06, 2) }
+  ]));
+  rakedGlass(b, W * 0.84, 2.38, f - 1.14, 1.66, f - 0.8);
+  b.put("paint_black", roundBox(W * 0.92, 0.56, 0.5, 0.06, 2), X().t(0, 0.82, f - 0.12));   // grille block, ahead of the wheels
+  for (let k = 0; k < 5; k++) b.put("metal_dark", box(1.1, 0.03, 0.02), X().t(0, 0.66 + k * 0.08, f + 0.135));
   for (const s of [-1, 1]) {
-    b.put("emit_cyan", box(0.012, 0.05, 4.1), X().t(s * (W / 2 + 0.04), 1.4, r + 2.15));
-    b.put("plastic_gray", box(0.25, 0.05, 1.2), X().t(s * (W / 2 + 0.12), 0.5, f - 1.4));        // step
-    b.put("glass", box(0.02, 0.3, 0.5), X().t(s * (W / 2 + 0.035), 2.2, -0.6));                  // gun port
+    b.put("glass", roundBox(0.02, 0.42, 0.55, 0.04, 1), X().t(s * (W / 2 - 0.004), 1.98, f - 1.62));   // door glass
+    b.put("plastic_black", roundBox(0.12, 0.1, 1.25, 0.04, 2), X().t(s * (W / 2 - 0.02), 1.08, f - 1.15)); // wheel flare
   }
-  b.put("paint_black", roundBox(W, 0.6, 0.4, 0.06, 2), X().t(0, 0.85, f + 0.05));
-  headlamps(b, f + 0.26, 1.0, [0.8, -0.8], "rect", 0.32, 0.12);
-  pushbar(b, f + 0.35, 0.6, 2.1);
-  taillamps(b, r - 0.02, 1.1, [0.95, -0.95], 0.2, 0.18);
-  lightbar(b, 2.5, f - 1.3, 1.6);
-  mirrors(b, W / 2, 1.9, f - 0.6, "paint_black");
+  // armoured box: sits on the chassis, clear of the wheels
+  b.put("paint_black", roundBox(W + 0.06, 1.95, 4.35, 0.1, 2), X().t(0, 2.03, r + 2.15));
+  b.put("metal_dark", box(W - 0.4, 0.25, L - 0.4), X().t(0, 0.78, -0.1));                       // chassis rail
+  for (const s of [-1, 1]) {
+    b.put("paint_black", roundBox(0.1, 0.42, 1.9, 0.04, 2), X().t(s * (W / 2 - 0.05), 0.82, -0.3)); // armour skirt between the axles
+    b.put("emit_cyan", box(0.012, 0.05, 4.15), X().t(s * (W / 2 + 0.035), 1.55, r + 2.15));
+    b.put("plastic_gray", box(0.3, 0.05, 0.9), X().t(s * (W / 2 + 0.02), 0.62, f - 1.6));          // step
+    for (const z of [-0.2, -1.6]) {
+      b.put("metal_dark", roundBox(0.03, 0.34, 0.56, 0.04, 1), X().t(s * (W / 2 + 0.035), 2.25, z));
+      b.put("glass", box(0.02, 0.1, 0.36), X().t(s * (W / 2 + 0.05), 2.28, z));                  // gun ports
+    }
+  }
+  b.put("metal_dark", box(0.02, 1.7, 0.02), X().t(0, 2.0, r - 0.02));                            // rear door split
+  for (let k = 0; k < 6; k++) b.put("metal", box(0.42, 0.03, 0.04), X().t(0.75, 1.3 + k * 0.25, r - 0.04)); // ladder rungs
+  for (const s of [-1, 1]) b.put("metal", box(0.03, 1.5, 0.04), X().t(0.75 + s * 0.21, 1.9, r - 0.04));
+  b.put("metal_dark", roundBox(0.8, 0.12, 0.8, 0.05, 2), X().t(-0.3, 3.04, -0.9));              // roof hatch
+  for (const s of [-1, 1]) b.put("metal", box(0.04, 0.06, 3.8), X().t(s * (W / 2 - 0.12), 3.05, r + 2.15)); // roof rails
+  headlamps(b, f + 0.09, 1.22, [0.78, -0.78], "rect", 0.3, 0.1);
+  pushbar(b, f + 0.32, 0.6, 2.1);
+  taillamps(b, r - 0.03, 1.3, [0.95, -0.95], 0.2, 0.18);
+  lightbar(b, 2.56, f - 1.75, 1.6);
+  mirrors(b, W / 2, 2.0, f - 1.2, "paint_black");
   wheels(root, [f - 1.15, r + 1.3], W - 0.3, 0.52, 0.36, { spokes: 8, rim: "metal_dark", brakes: false });
   root.extras = { kind: "ground", length: L, width: W, height: 2.95, wheelRadius: 0.52 };
   return root;
@@ -276,7 +313,7 @@ function ramtruck() {
   root.extras = { kind: "ground", length: L + 0.7, width: W + 0.8, height: 2.6, wheelRadius: 0.55 };
   return root;
 }
-function moto() {
+function motoOld() {
   const root = new Node("moto"), b = root.child("body");
   // frame and fairing
   b.put("paint_white", loft([
@@ -387,13 +424,18 @@ function jeep() {
     [f, W * 0.9, 0.5, 1.0, 0.04, 0.06, 0], [f - 0.08, W, 0.45, 1.08, 0.04, 0.06, 0], [0.9, W, 0.45, 1.12, 0.04, 0.06, 0],
     [0.4, W, 0.45, 1.0, 0.04, 0.04, 0], [-1.6, W, 0.45, 1.0, 0.04, 0.04, 0], [r, W, 0.5, 1.0, 0.04, 0.04, 0]] }));
   archLiners(b, [1.3, -1.25], 0.42, 0.5, W);
-  b.put("metal_dark", box(1.6, 0.5, 0.05), X().t(0, 1.4, 0.55));                              // folded screen frame
-  b.put("glass", box(1.5, 0.42, 0.02), X().t(0, 1.4, 0.56));
+  // windscreen: a thin frame round the glass, leaning back a little
+  const ws = X().rx(-0.18).t(0, 1.4, 0.55);
+  b.put("glass", box(1.5, 0.44, 0.015), ws);
+  b.put("metal_dark", box(1.62, 0.05, 0.05), X().t(0, 0.245, 0).rx(-0.18).t(0, 1.4, 0.55));
+  b.put("metal_dark", box(1.62, 0.05, 0.05), X().t(0, -0.245, 0).rx(-0.18).t(0, 1.4, 0.55));
+  for (const s of [-1, 1]) b.put("metal_dark", box(0.05, 0.54, 0.05), X().t(s * 0.785, 0, 0).rx(-0.18).t(0, 1.4, 0.55));
   b.put("metal_dark", roundBox(1.75, 0.06, 0.06, 0.02, 1), X().t(0, 1.95, -0.6));             // roll bar
   for (const s of [-1, 1]) b.put("metal_dark", cylinder(0.03, 0.03, 0.95, 8), X().t(s * 0.85, 1.48, -0.6));
   b.put("interior", roundBox(0.5, 0.5, 0.45, 0.05, 2), X().t(0.42, 1.05, -0.1));
   b.put("interior", roundBox(0.5, 0.5, 0.45, 0.05, 2), X().t(-0.42, 1.05, -0.1));
-  b.put("metal_dark", cylinder(0.28, 0.28, 0.25, 14), X().rz(PI / 2).t(0, 1.25, r - 0.1)); // spare
+  b.put("rubber", cylinder(0.32, 0.32, 0.22, 16), X().rx(PI / 2).t(0, 0.95, r - 0.13));      // spare, on the tailgate
+  b.put("metal_dark", cylinder(0.2, 0.2, 0.24, 12), X().rx(PI / 2).t(0, 0.95, r - 0.13));
   headlamps(b, f + 0.01, 0.85, [0.6, -0.6], "round", 0.2, 0.09);
   taillamps(b, r - 0.01, 0.8, [0.75, -0.75], 0.1, 0.1);
   b.put("lightbar_red", box(0.1, 0.06, 0.06), X().t(0.6, 1.47, 0.55));
@@ -473,87 +515,176 @@ function apc() {
   return root;
 }
 /* Tracked hull: track runs, road wheels named wheel_* so they spin. */
-function tracks(root, b, L, W, wr, n, y = 0.55) {
+function tracks(root, b, L, W, wr, n, paint = "paint_olive") {
+  const tw = 0.62, R = wr * 1.05;
+  // the belt seen from the side: a loop round the sprocket (front, raised a
+  // little) and the idler (rear), extruded across its width
+  const zf = L / 2 - R, zr = -L / 2 + R, lift = R * 0.25, poly = [];
+  for (let k = 0; k <= 10; k++) { const a = -PI / 2 + k / 10 * PI; poly.push([-(zf + Math.cos(a) * R), R + lift + Math.sin(a) * R]); }
+  for (let k = 0; k <= 10; k++) { const a = PI / 2 + k / 10 * PI; poly.push([-(zr + Math.cos(a) * R), R + Math.sin(a) * R]); }
+  poly.reverse();
   for (const s of [-1, 1]) {
-    const x = s * (W / 2 - 0.3);
-    b.put("rubber", roundBox(0.55, 0.12, L, 0.05, 1), X().t(x, y + wr * 1.1, 0));
-    b.put("rubber", roundBox(0.55, 0.12, L - 0.4, 0.05, 1), X().t(x, 0.06, 0));
-    // drive sprocket and idler where the track wraps round
-    b.put("rubber", cylinder(wr * 1.0, wr * 1.0, 0.55, 14), X().rz(PI / 2).t(x, wr * 1.0, L / 2 - wr * 0.6));
-    b.put("rubber", cylinder(wr * 1.0, wr * 1.0, 0.55, 14), X().rz(PI / 2).t(x, wr * 1.0, -L / 2 + wr * 0.6));
-    b.put("metal_dark", cylinder(wr * 0.6, wr * 0.6, 0.57, 10), X().rz(PI / 2).t(x, wr * 1.0, L / 2 - wr * 0.6));
-    b.put("paint_olive", box(0.62, 0.08, L + 0.1), X().t(x, y + wr * 1.35, 0));               // skirt
+    const x = s * (W / 2 - tw / 2 - 0.03), face = x + s * tw / 2;
+    b.put("rubber", extrude(poly, tw), X().ry(PI / 2).t(x, 0, 0));
+    // tread plates on the ground run and the return run
+    for (let z = zr; z <= zf + 0.01; z += 0.34) {
+      b.put("metal_dark", box(tw + 0.04, 0.05, 0.14), X().t(x, 0.02, z));
+      b.put("metal_dark", box(tw + 0.04, 0.05, 0.14), X().t(x, 2 * R + lift * ((z - zr) / (zf - zr)) - 0.01, z));
+    }
+    // sprocket and idler hubs on the outer face
+    b.put("metal_dark", cylinder(R * 0.78, R * 0.78, 0.06, 12), X().rz(PI / 2).t(face + s * 0.02, R + lift, zf));
+    b.put("metal", cylinder(R * 0.3, R * 0.3, 0.08, 10), X().rz(PI / 2).t(face + s * 0.04, R + lift, zf));
+    b.put("metal_dark", cylinder(R * 0.72, R * 0.72, 0.06, 12), X().rz(PI / 2).t(face + s * 0.02, R, zr));
+    // side skirt over the top of the run, and the fender shelf above it
+    b.put(paint, roundBox(0.06, R * 0.85, L - R * 1.2, 0.02, 1), X().t(face + s * 0.05, 2 * R - R * 0.25, 0.05));
+    b.put(paint, box(tw + 0.12, 0.06, L + 0.05), X().t(x, 2 * R + lift + 0.06, 0));
     for (let k = 0; k < n; k++) {
-      const z = -L / 2 + 0.5 + k * ((L - 1.0) / (n - 1));
-      wheel(root, `wheel_${k}${s > 0 ? "L" : "R"}`, x, wr * 0.8, z, wr * 0.8, 0.4, { spokes: 0, rim: "metal_dark", brakes: false, lite: true });
+      const z = zr + 0.15 + k * ((zf - zr - 0.3) / (n - 1));
+      wheel(root, `wheel_${k}${s > 0 ? "L" : "R"}`, face - s * 0.12, wr * 0.78, z, wr * 0.74, 0.3, { spokes: 0, rim: "metal_dark", brakes: false, lite: true });
     }
   }
+  return 2 * R + lift + 0.09;                      // height of the fender shelf
+}
+/* A flat-shaded slab from a side profile [[z, y], ...], extruded across x.
+   Gives hard armour facets: glacis, engine deck, rear plate. */
+function sideSlab(b, mat, prof, width, x = 0) {
+  let pts = prof.map(([z, y]) => [-z, y]);
+  let area = 0;
+  for (let k = 0; k < pts.length; k++) { const [x0, y0] = pts[k], [x1, y1] = pts[(k + 1) % pts.length]; area += x0 * y1 - x1 * y0; }
+  if (area < 0) pts = pts.reverse();
+  b.put(mat, extrude(pts, width), X().ry(PI / 2).t(x, 0, 0));
+}
+/* Tracked hull: narrow lower hull between the tracks, full-width upper hull
+   over them with a sloped glacis and rear plate. */
+function armourHull(b, P, L, W, shelf, top, o = {}) {
+  const f = L / 2, r = -L / 2, tw = 0.62;
+  sideSlab(b, P, [[r + 0.25, 0.42], [r + 0.05, shelf], [f - 0.15, shelf], [f - 0.75, 0.42]], W - 2 * tw - 0.1);
+  sideSlab(b, P, o.prof || [[r, shelf - 0.05], [r, top - 0.2], [r + 0.3, top], [f - (o.glacis || 1.6), top], [f, shelf + 0.05]], W);
+}
+function smokeLaunchers(t, x, y, z, yaw) {
+  for (let k = 0; k < 3; k++) t.put("metal_dark", cylinder(0.06, 0.06, 0.28, 8), X().rx(PI / 2 - 0.4).ry(yaw).t(x + k * 0.13 * Math.sign(x), y, z));
 }
 function ifv() {
   const root = new Node("ifv"), b = root.child("body");
-  const L = 6.9, W = 3.1, f = L / 2;
-  const hull = [[W / 2 - 0.6, 0.55], [W / 2 - 0.6, 1.9], [-W / 2 + 0.6, 1.9], [-W / 2 + 0.6, 0.55]];
-  b.put("paint_olive", extrude(hull, L - 1), X().t(0, 0, -0.3));
-  b.put("paint_olive", extrude([[W / 2, 1.0], [W / 2, 1.9], [-W / 2, 1.9], [-W / 2, 1.0]], L - 0.4), X().t(0, 0, -0.1));
-  b.put("paint_olive", loft([
-    { z: f - 0.7, pts: [[W / 2, 1.0], [W / 2, 1.9], [-W / 2, 1.9], [-W / 2, 1.0]] },
-    { z: f + 0.1, pts: [[W / 2 - 0.2, 0.7], [W / 2 - 0.2, 1.25], [-W / 2 + 0.2, 1.25], [-W / 2 + 0.2, 0.7]] }
-  ]));
-  tracks(root, b, L, W, 0.38, 6);
-  headlamps(b, f + 0.05, 1.1, [1.0, -1.0], "rect", 0.15, 0.08);
-  turretGun(root, "turret", 1.9, -0.2, { house: extrude([[-0.8, 0], [0.8, 0], [0.6, 0.6], [-0.6, 0.6]], 1.5), bl: 2.4, br: 0.07, barrelY: 0.35, barrelZ: 0.7, muzzle: true });
-  root.extras = { kind: "ground", length: L, width: W, height: 2.8, wheelRadius: 0.3 };
+  const L = 6.9, W = 3.1, f = L / 2, r = -L / 2, P = "paint_olive";
+  const shelf = tracks(root, b, L, W, 0.38, 6, P);
+  armourHull(b, P, L, W, shelf, 2.05, { glacis: 2.2 });
+  for (const s of [-1, 1]) {
+    b.put("metal_dark", roundBox(0.5, 0.18, 0.5, 0.04, 1), X().t(s * 0.8, 2.12, -1.6));     // troop hatches
+    b.put("metal_dark", box(0.16, 0.1, 0.12), X().t(s * 0.55, 2.1, 1.0));                     // periscopes
+    b.put("metal_dark", roundBox(0.06, 0.3, 4.0, 0.02, 1), X().t(s * (W / 2 + 0.03), 1.6, -0.6)); // side armour lip
+  }
+  b.put("metal_dark", roundBox(1.6, 1.15, 0.08, 0.03, 1), X().t(0, 1.45, r - 0.02));          // rear ramp
+  b.put("metal", box(0.06, 0.06, 0.06), X().t(0.6, 1.0, r - 0.07));
+  b.put("metal_dark", box(1.3, 0.04, 0.3), X().t(0.6, 2.08, -0.2));                            // engine grille
+  headlamps(b, f - 0.2, 1.25, [1.1, -1.1], "rect", 0.15, 0.08);
+  taillamps(b, r - 0.03, 1.85, [1.2, -1.2], 0.12, 0.08);
+  // two-man turret, offset, autocannon and a missile box
+  const house = extrude([[-0.85, 0], [0.85, 0], [0.75, 0.45], [0.45, 0.62], [-0.45, 0.62], [-0.75, 0.45]], 1.7);
+  const t = turretGun(root, "turret", 2.05, -0.3, { house, bl: 2.4, br: 0.07, barrelY: 0.3, barrelZ: 0.85, muzzle: true });
+  t.put("metal_dark", roundBox(0.5, 0.35, 0.3, 0.05, 1), X().t(0, 0.3, 0.9));                // mantlet
+  t.put(P, roundBox(0.32, 0.3, 1.1, 0.04, 1), X().t(-1.0, 0.45, -0.1));                     // ATGM box
+  t.put("metal_dark", cylinder(0.1, 0.1, 0.02, 8), X().rx(PI / 2).t(-1.0, 0.45, 0.46));
+  t.put("metal_dark", cylinder(0.22, 0.24, 0.12, 10), X().t(0.4, 0.68, -0.3));              // commander sight
+  t.put("metal_dark", cylinder(0.015, 0.015, 1.4, 4), X().t(-0.5, 1.3, -0.7));               // antenna
+  smokeLaunchers(t, 0.6, 0.35, 0.75, 0.3); smokeLaunchers(t, -0.6, 0.35, 0.75, -0.3);
+  root.extras = { kind: "ground", length: L + 0.6, width: W, height: 2.9, wheelRadius: 0.3 };
   return root;
 }
 function tank() {
   const root = new Node("tank"), b = root.child("body");
-  const L = 7.8, W = 3.6, f = L / 2;
-  b.put("paint_olive", extrude([[W / 2 - 0.7, 0.55], [W / 2 - 0.7, 1.5], [-W / 2 + 0.7, 1.5], [-W / 2 + 0.7, 0.55]], L - 0.6), X().t(0, 0, -0.1));
-  b.put("paint_olive", extrude([[W / 2, 1.1], [W / 2, 1.6], [-W / 2, 1.6], [-W / 2, 1.1]], L), X());
-  b.put("paint_olive", loft([
-    { z: f - 1.2, pts: [[W / 2, 1.1], [W / 2, 1.6], [-W / 2, 1.6], [-W / 2, 1.1]] },
-    { z: f + 0.25, pts: [[W / 2 - 0.2, 0.75], [W / 2 - 0.2, 1.05], [-W / 2 + 0.2, 1.05], [-W / 2 + 0.2, 0.75]] }
-  ]));
-  tracks(root, b, L, W, 0.45, 7);
-  headlamps(b, f + 0.2, 1.0, [1.3, -1.3], "rect", 0.15, 0.08);
+  const L = 7.8, W = 3.6, f = L / 2, r = -L / 2, P = "paint_olive";
+  const shelf = tracks(root, b, L, W, 0.45, 7, P);
+  armourHull(b, P, L, W, shelf, 1.62, { glacis: 1.9 });
+  // engine deck grilles, stowage on the fenders, tow hooks
+  for (let k = 0; k < 3; k++) b.put("metal_dark", box(2.2, 0.03, 0.32), X().t(0, 1.63, r + 0.7 + k * 0.45));
+  for (const s of [-1, 1]) {
+    b.put(P, roundBox(0.5, 0.4, 1.5, 0.05, 1), X().t(s * (W / 2 - 0.3), shelf + 0.26, -1.9));
+    b.put(P, roundBox(0.5, 0.32, 1.0, 0.05, 1), X().t(s * (W / 2 - 0.3), shelf + 0.22, 1.6));
+    b.put("metal_dark", box(0.12, 0.12, 0.2), X().t(s * 1.0, 0.95, f + 0.02));
+    b.put("metal_dark", box(0.12, 0.12, 0.2), X().t(s * 1.0, 1.1, r - 0.05));
+  }
+  b.put("metal_dark", box(0.6, 0.08, 0.1), X().t(0, 1.5, f - 0.9));                           // driver's periscope
+  headlamps(b, f - 0.05, 1.3, [1.3, -1.3], "rect", 0.15, 0.08);
+  taillamps(b, r - 0.02, 1.35, [1.4, -1.4], 0.12, 0.08);
   const house = loft([
     { z: 1.6, pts: [[0.9, 0], [1.1, 0.4], [0.7, 0.85], [-0.7, 0.85], [-1.1, 0.4], [-0.9, 0]] },
     { z: 0.4, pts: [[1.55, 0], [1.7, 0.45], [1.4, 0.9], [-1.4, 0.9], [-1.7, 0.45], [-1.55, 0]] },
     { z: -1.7, pts: [[1.5, 0], [1.6, 0.45], [1.35, 0.85], [-1.35, 0.85], [-1.6, 0.45], [-1.5, 0]] }
   ].reverse());
   const t = turretGun(root, "turret", 1.6, -0.4, { house, bl: 5.0, br: 0.1, barrelY: 0.45, barrelZ: 1.5, muzzle: true });
-  t.put("metal_dark", cylinder(0.3, 0.32, 0.35, 12), X().t(0.6, 1.0, -0.5));                   // commander hatch
-  t.put("metal_dark", box(0.08, 0.08, 0.7), X().t(-0.5, 1.05, -0.3));
+  t.put("metal_dark", cylinder(0.3, 0.32, 0.25, 12), X().t(0.6, 0.98, -0.5));                  // commander cupola
+  t.put("metal_dark", cylinder(0.26, 0.26, 0.06, 12), X().t(0.6, 1.13, -0.5));
+  t.put("metal_dark", roundBox(0.5, 0.3, 0.3, 0.04, 1), X().t(-0.7, 1.0, 0.6));                // gunner sight
+  t.put("metal_dark", roundBox(1.05, 0.65, 0.4, 0.06, 1), X().t(0, 0.45, 1.75));               // mantlet
+  t.put("metal_dark", box(2.6, 0.5, 0.06), X().t(0, 0.5, -1.95));                             // bustle rack
+  for (const s of [-1, 1]) t.put("metal_dark", box(0.06, 0.5, 0.6), X().t(s * 1.3, 0.5, -1.65));
+  t.put("metal_dark", cylinder(0.015, 0.015, 1.8, 4), X().t(-1.0, 1.7, -1.2));                 // antennae
+  t.put("metal_dark", cylinder(0.015, 0.015, 1.4, 4), X().t(1.0, 1.5, -1.3));
+  smokeLaunchers(t, 1.25, 0.6, 0.9, 0.5); smokeLaunchers(t, -1.25, 0.6, 0.9, -0.5);
+  const bn = t.children.find(c => c.name === "barrel");
+  bn.put("metal_dark", cylinder(0.17, 0.17, 0.7, 12), X().rx(PI / 2).t(0, 0, 2.4));           // fume extractor
   root.extras = { kind: "ground", length: L + 2.5, width: W, height: 3.0, wheelRadius: 0.36 };
   return root;
 }
 function mlrs() {
   const root = new Node("mlrs"), b = root.child("body");
-  const L = 7.4, W = 2.55, f = L / 2;
-  b.put("paint_olive", roundBox(W, 1.6, 1.9, 0.1, 2), X().t(0, 1.6, f - 1.0));
-  b.put("glass", box(W * 0.85, 0.55, 0.05), X().t(0, 2.0, f - 0.04));
-  b.put("metal_dark", box(W - 0.3, 0.35, L - 0.6), X().t(0, 0.85, -0.3));
-  headlamps(b, f + 0.01, 1.1, [0.9, -0.9], "rect", 0.25, 0.1);
-  // launcher pod: the game tilts it up before a salvo
+  const L = 7.4, W = 2.55, f = L / 2, r = -L / 2, P = "paint_olive";
+  // cab: one loft, short bonnet, flat armoured screen
+  b.put(P, loft([
+    { z: f - 1.95, pts: rrect(W, 1.0, 2.5, 0.06, 0.14, 3) },
+    { z: f - 0.55, pts: rrect(W, 1.0, 2.5, 0.06, 0.14, 3) },
+    { z: f - 0.25, pts: rrect(W * 0.98, 1.0, 1.7, 0.06, 0.1, 3) },
+    { z: f + 0.05, pts: rrect(W * 0.94, 1.0, 1.55, 0.05, 0.08, 2) }
+  ]));
+  rakedGlass(b, W * 0.8, 2.35, f - 0.6, 1.8, f - 0.48);
+  b.put(P, roundBox(W * 0.92, 0.5, 0.45, 0.05, 2), X().t(0, 0.8, f - 0.15));                 // bumper block
+  for (const s of [-1, 1]) {
+    b.put("glass", roundBox(0.02, 0.45, 0.6, 0.04, 1), X().t(s * (W / 2 - 0.003), 2.0, f - 1.2));
+    b.put("plastic_black", roundBox(0.14, 0.1, 1.3, 0.04, 2), X().t(s * (W / 2 - 0.02), 1.1, f - 1.2)); // wheel flare
+  }
+  b.put("metal_dark", box(W - 0.6, 0.35, L - 0.6), X().t(0, 0.85, -0.3));                     // chassis
+  b.put(P, box(W, 0.2, 3.6), X().t(0, 1.15, r + 2.0));                                        // launcher deck
+  for (const s of [-1, 1]) b.put("metal_dark", box(0.08, 0.25, 3.4), X().t(s * (W / 2 - 0.05), 1.0, r + 2.0));
+  headlamps(b, f + 0.06, 1.2, [0.9, -0.9], "rect", 0.25, 0.1);
+  taillamps(b, r + 0.18, 1.05, [1.0, -1.0], 0.15, 0.1);
+  // launcher: turntable on the deck, pod on a hinge; the game raises it to fire
   const t = root.child("turret", [0, 1.35, -1.6]);
+  t.put("metal_dark", cylinder(0.85, 0.9, 0.3, 16), X().t(0, 0.05, 0));
+  t.put("metal_dark", box(0.5, 0.4, 0.6), X().t(0, 0.2, 1.1));                                // hinge block
   const bn = t.child("barrel", [0, 0.2, 1.2]);
-  bn.put("paint_olive", box(2.1, 1.0, 3.2), X().t(0, 0.5, -1.6));
-  for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) bn.put("metal_dark", cylinder(0.17, 0.17, 0.05, 10), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 0.0));
+  bn.put(P, roundBox(2.1, 1.0, 3.2, 0.05, 1), X().t(0, 0.5, -1.6));
+  bn.put("metal_dark", box(2.14, 0.06, 3.0), X().t(0, 0.5, -1.6));                             // pod seam
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) {
+    bn.put("metal_dark", cylinder(0.19, 0.19, 0.04, 12), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 0.0));
+    bn.put("rubber", cylinder(0.14, 0.14, 0.04, 10), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 0.012));
+  }
   wheels(root, [f - 1.2, -0.9, -2.4], W - 0.3, 0.55, 0.4, { spokes: 8, rim: "metal_dark", brakes: false });
   root.extras = { kind: "ground", length: L, width: W, height: 3.2, wheelRadius: 0.55 };
   return root;
 }
 function howitzer() {
   const root = new Node("howitzer"), b = root.child("body");
-  const L = 7.2, W = 3.3, f = L / 2;
-  b.put("paint_sand", extrude([[W / 2 - 0.65, 0.55], [W / 2 - 0.65, 1.6], [-W / 2 + 0.65, 1.6], [-W / 2 + 0.65, 0.55]], L - 0.4), X());
-  b.put("paint_sand", extrude([[W / 2, 1.1], [W / 2, 1.65], [-W / 2, 1.65], [-W / 2, 1.1]], L), X());
-  tracks(root, b, L, W, 0.42, 6);
-  b.children = b.children || [];
-  const house = new Geo().add(roundBox(2.8, 1.3, 3.4, 0.15, 2), X().t(0, 0.65, 0));
-  const t = turretGun(root, "turret", 1.65, -0.9, { house, bl: 6.0, br: 0.11, barrelY: 0.75, barrelZ: 1.7, muzzle: true, paint: "paint_sand" });
-  t.put("metal_dark", box(0.4, 0.3, 0.4), X().t(0.9, 1.45, -0.8));
-  headlamps(b, f + 0.01, 1.3, [1.2, -1.2], "rect", 0.15, 0.08);
+  const L = 7.2, W = 3.3, f = L / 2, r = -L / 2, P = "paint_sand";
+  const shelf = tracks(root, b, L, W, 0.42, 6, P);
+  armourHull(b, P, L, W, shelf, 1.72, { glacis: 1.7 });
+  b.put("metal_dark", box(2.0, 0.03, 0.5), X().t(0, 1.73, f - 0.8));                          // engine grille (front-engined)
+  for (const s of [-1, 1]) b.put(P, roundBox(0.5, 0.36, 1.6, 0.05, 1), X().t(s * (W / 2 - 0.3), shelf + 0.24, 1.5));
+  // travel lock that cradles the barrel over the glacis
+  b.put("metal_dark", box(0.12, 0.7, 0.12), X().t(0.35, 2.0, f - 0.5));
+  b.put("metal_dark", box(0.12, 0.7, 0.12), X().t(-0.35, 2.0, f - 0.5));
+  b.put("metal_dark", box(0.82, 0.1, 0.14), X().t(0, 2.35, f - 0.5));
+  // big rear turret: flat sides, sloped front, overhang at the back
+  const house = new Geo();
+  const hp = [[-2.0, 0], [-2.0, 1.3], [0.9, 1.3], [1.7, 0.75], [1.7, 0]].map(([z, y]) => [-z, y]);
+  house.add(extrude(hp.reverse(), 3.0), X().ry(PI / 2));
+  const t = turretGun(root, "turret", 1.72, -1.0, { house, bl: 6.2, br: 0.12, barrelY: 0.7, barrelZ: 1.7, muzzle: true, paint: P });
+  t.put("metal_dark", roundBox(0.9, 0.8, 0.3, 0.05, 1), X().t(0, 0.7, 1.75));                // mantlet
+  t.put("metal_dark", roundBox(0.6, 0.25, 0.6, 0.05, 1), X().t(0.8, 1.42, -0.6));             // cupola
+  t.put("metal_dark", roundBox(0.9, 0.06, 1.8, 0.02, 1), X().t(-0.6, 1.33, -0.8));            // roof hatch
+  for (const s of [-1, 1]) t.put("metal_dark", roundBox(0.04, 0.5, 0.9, 0.02, 1), X().t(s * 1.52, 0.75, -0.8)); // side doors
+  const bn = t.children.find(c => c.name === "barrel");
+  for (const k of [0, 1]) bn.put("metal_dark", box(0.5, 0.12, 0.12), X().t(0, 0, 6.05 + k * 0.2)); // muzzle brake baffles
   root.extras = { kind: "ground", length: L + 3, width: W, height: 3.2, wheelRadius: 0.34 };
   return root;
 }

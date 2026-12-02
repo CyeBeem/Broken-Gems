@@ -51,14 +51,14 @@ for (let r = 0; r < names.length; r++) {
   const gltf = await loader.loadAsync("../models/" + names[r] + ".glb");
   const obj = gltf.scene;
   // open the pop-ups so they show in the preview
-  obj.traverse(o => { if (/^popup/.test(o.name)) o.rotation.x = -Math.PI / 2 * (+(q.get("pop") ?? 1)); });
+  obj.traverse(o => { if (/^popup_[LR]$/.test(o.name)) o.rotation.x = -Math.PI / 2 * (+(q.get("pop") ?? 1)); });
   scene.add(obj);
   const bb = new THREE.Box3().setFromObject(obj), size = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
   const rad = Math.max(size.x, size.y, size.z);
   info.push({ name: names[r], size: size.toArray().map(v => +v.toFixed(2)) });
   for (let v = 0; v < views; v++) {
     const angs = [[0.75, 0.32], [-2.3, 0.25], [1.57, 0.06], [0, 0.6], [3.14, 0.06]];
-    const [ya, pa] = angs[v % angs.length];
+    const [ya, pa] = angs[(v + (+q.get("ang") || 0)) % angs.length];
     const d = rad * 1.75;
     cam.position.set(c.x + Math.sin(ya) * d * Math.cos(pa), c.y + Math.sin(pa) * d + 0.2, c.z + Math.cos(ya) * d * Math.cos(pa));
     cam.lookAt(c);

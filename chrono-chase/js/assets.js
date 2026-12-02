@@ -154,8 +154,8 @@ export async function playerCar(mats) {
       else if (n === "chrome") o.material = mats.chrome;
       else { o.material = o.material.clone(); o.material.envMapIntensity = 1.2; }
     }
-    if (/^wheel_/.test(o.name)) { h.wheels.push(o); if (/F[LR]$/.test(o.name)) h.steer.push(o); }
-    if (/^popup/.test(o.name)) h.popups.push(o);
+    if (/^wheel_(FL|FR|RL|RR)$/.test(o.name)) { h.wheels.push(o); if (/F[LR]$/.test(o.name)) h.steer.push(o); }
+    if (/^popup_[LR]$/.test(o.name)) h.popups.push(o);
     if (o.name === "rocket") h.rocket = o;
     if (o.name === "body") h.body = o;
   });
