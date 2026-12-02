@@ -10,6 +10,7 @@ export function build() {
   const body = root.child("body");
   const P = "paint_red";
   const WY = 0.31, AR = 0.37, FA = 1.22, RA = -1.18;
+  const SLOPE = 0.16;                    // the bonnet falls this much (radians) toward the nose
 
   // ── lower body: wedge nose, flat flanks, square tail ─────────────────────
   body.put(P, lowerBody({
@@ -73,25 +74,41 @@ export function build() {
 
   // ── pop-up headlights, hinged at their rear edge ─────────────────────────
   for (const s of [-1, 1]) {
-    const pop = root.child(s < 0 ? "popup_R" : "popup_L", [s * 0.53, 0.665, 1.62]);
-    // one smooth body-coloured housing (shut: cover flush with the bonnet;
-    // open: it rounds over at the top and runs down into the body)
+    // hinge on the bonnet surface; everything in the pod is tilted to the
+    // bonnet's slope so the shut cover lies flush with it
+    const pop = root.child(s < 0 ? "popup_R" : "popup_L", [s * 0.53, 0.676, 1.6]);
+    const tilt = X => X.rx(SLOPE);
+    // one smooth body-coloured housing, low and slim: shut, its top IS the
+    // bonnet; open, it rounds over at the top and runs back down into the body
     pop.put(P, loft([
-      { z: -0.12, pts: rrect(0.33, -0.19, -0.02, 0.06, 0.02, 3) },
-      { z: 0.0, pts: rrect(0.36, -0.2, 0.0, 0.07, 0.03, 3) },
-      { z: 0.17, pts: rrect(0.37, -0.205, 0.0, 0.075, 0.045, 3) },
-      { z: 0.24, pts: rrect(0.35, -0.195, -0.008, 0.07, 0.06, 3) },
-      { z: 0.28, pts: rrect(0.29, -0.16, -0.03, 0.06, 0.06, 3) }
-    ]));
-    // twin round lamps in chrome cups, on the face that turns forward
-    for (const lx of [-0.088, 0.088]) {
-      pop.put("plastic_black", cylinder(0.082, 0.082, 0.012, 18), X().t(lx, -0.203, 0.11));
-      pop.put("chrome", lathe([[0.076, 0.0], [0.07, -0.006], [0.04, -0.004], [0.02, 0.0]], 18), X().t(lx, -0.208, 0.11));
-      pop.put("head_light", cylinder(0.062, 0.062, 0.01, 18), X().t(lx, -0.212, 0.11));
+      { z: -0.1, pts: rrect(0.33, -0.15, -0.02, 0.05, 0.02, 3) },
+      { z: 0.0, pts: rrect(0.36, -0.16, 0.0, 0.06, 0.025, 3) },
+      { z: 0.15, pts: rrect(0.37, -0.165, 0.0, 0.065, 0.04, 3) },
+      { z: 0.2, pts: rrect(0.35, -0.155, -0.006, 0.06, 0.05, 3) },
+      { z: 0.235, pts: rrect(0.3, -0.13, -0.022, 0.05, 0.05, 3) }
+    ]), tilt(X()));
+    // the lamp face: a shallow black bezel with twin round lamps in chrome cups
+    pop.put("plastic_black", roundBox(0.33, 0.006, 0.17, 0.05, 2), tilt(X().t(0, -0.163, 0.095)));
+    for (const lx of [-0.085, 0.085]) {
+      pop.put("chrome", lathe([[0.07, 0.0], [0.064, -0.006], [0.036, -0.004], [0.018, 0.0]], 18), tilt(X().t(lx, -0.167, 0.095)));
+      pop.put("head_light", cylinder(0.056, 0.056, 0.008, 18), tilt(X().t(lx, -0.171, 0.095)));
     }
   }
   // shut lines around the pop-up covers
-  for (const s of [-1, 1]) body.put("plastic_black", box(0.4, 0.006, 0.29), X().t(s * 0.53, 0.648, 1.755));
+  // bonnet vents, a front intake, and the crease along the flanks
+  for (const s of [-1, 1]) {
+    body.put("plastic_black", loft([
+      { z: 0.95, pts: [[s * 0.16, 0.772], [s * 0.36, 0.772], [s * 0.36, 0.779], [s * 0.16, 0.779]] },
+      { z: 1.22, pts: [[s * 0.22, 0.752], [s * 0.32, 0.752], [s * 0.32, 0.759], [s * 0.22, 0.759]] }
+    ]));
+    for (let k = 0; k < 3; k++) body.put("metal_dark", box(0.18, 0.006, 0.012), X().t(s * 0.27, 0.778 - k * 0.006, 1.0 + k * 0.07));
+    body.put("plastic_black", box(0.006, 0.022, 3.1), X().t(s * 0.858, 0.68, 0.05));      // crease shadow
+    body.put(P, box(0.008, 0.012, 3.1), X().t(s * 0.861, 0.692, 0.05));                    // crease highlight
+    // rear-quarter louvres over the side glass
+    for (let k = 0; k < 4; k++) { const y = 0.9 + k * 0.045; body.put("plastic_black", box(0.012, 0.02, 0.36), X().rz(s * 0.5).t(s * (0.738 - (y - 0.88) * 0.55), y, -1.35)); }
+  }
+  body.put("plastic_black", roundBox(0.9, 0.08, 0.04, 0.03, 2), X().t(0, 0.34, 2.09));      // lower intake
+  for (let k = 0; k < 5; k++) body.put("metal_dark", box(0.012, 0.06, 0.02), X().t(-0.36 + k * 0.18, 0.34, 2.105));
 
   // ── doors, skirts, mirrors, handles ──────────────────────────────────────
   for (const s of [-1, 1]) {

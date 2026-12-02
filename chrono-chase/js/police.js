@@ -114,7 +114,7 @@ export class Police {
     const u = {
       id: this.idSeq++, type, def, role: def.role, obj: inst.group, h: inst.handles, mat,
       x: at.x, y: air ? (def.role === "drone" ? 6 : 24) : 0, z: at.z, vx: 0, vy: 0, vz: 0, yaw: at.yaw, yawRate: 0, steer: 0,
-      hp: def.hp, maxHp: def.hp, mode: opts.mode || (this.r() < 0.4 ? "intercept" : "chase"), wp: null,
+      hp: def.hp, maxHp: def.hp, mode: opts.mode || (this.r() < 0.55 ? "intercept" : "chase"), wp: null,
       phase: mat.userData.phase.value, lights: POLICE_LIGHTS.has(type), fireT: 2 + this.r() * 2, wreck: 0, spin: 0,
       jukeCd: 0, nearCd: 0, closeT: 0, parked: !!opts.parked, age: 0, warpT: 6 + this.r() * 4,
       len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono"
@@ -142,6 +142,15 @@ export class Police {
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
     this.bonusT = Math.max(0, (this.bonusT || 0) - dt);
     const wantGround = Math.min(38, 4 + Math.floor(stars * 1.0) + (this.bonusT > 0 ? 6 : 0));
+    // from 7 stars there is always a rocket helicopter overhead
+    if (stars >= 7 && !this.g.camping) {
+      this.atkT = (this.atkT || 0) - dt;
+      const has = this.units.some(u => u.type === "attackheli" && !u.gone && !u.wreck && !u.retreat);
+      if (!has && this.atkT <= 0 && this.need("attackheli")) {
+        const at = this.spawnPoint(p, true);
+        if (at && this.spawn("attackheli", at)) { this.atkT = 20; if (!this.atkSaid) { this.atkSaid = true; this.g.say && this.g.say("ATTACK HELICOPTER INBOUND", "warn"); } }
+      }
+    }
     if (this.g.camping) {
       const campers = this.units.filter(u => u.camp && !u.gone && !u.wreck && !u.retreat).length;
       this.campT = (this.campT || 0) - dt;
@@ -175,7 +184,7 @@ export class Police {
       const layers = this.units.some(u => u.role === "layer" && !u.gone);
       this.rbT -= dt * (layers ? 1.8 : 1);
       if (this.rbT <= 0 || this.g.wantRoadblock) {
-        if (this.roadblock(p, stars)) { this.rbT = lerp(42, 22, clamp(stars / 40, 0, 1)) * (0.8 + this.r() * 0.4); this.g.wantRoadblock = false; }
+        if (this.roadblock(p, stars)) { this.rbT = lerp(30, 14, clamp(stars / 30, 0, 1)) * (0.8 + this.r() * 0.4); this.g.wantRoadblock = false; }
         else this.rbT = 3;
       }
     }
@@ -315,6 +324,44 @@ export class Police {
     }
     return true;
   }
+  /* Cut-off: which junction ahead will the player reach, and when? Pick
+     the first one this unit can reach a little before them, ideally from
+     a side street, and go and sit in it. Re-planned twice a second. */
+  cutoff(u, p) {
+    const city = this.g.city, sp = Math.hypot(p.vx, p.vz);
+    if (sp < 14) return null;
+    u.cutT = (u.cutT || 0) - 1 / 60;
+    if (u.cut && u.cutT > 0) return this.cutTarget(u, p);
+    u.cutT = 0.5; u.cut = null;
+    const alongZ = Math.abs(p.vz) > Math.abs(p.vx);
+    if (alongZ ? !city.onRoadZ(p.x) : !city.onRoadX(p.z)) return null;
+    const dir = Math.sign(alongZ ? p.vz : p.vx);
+    const run = alongZ ? p.z : p.x, line = city.roadLine(alongZ ? p.x : p.z);
+    const first = dir > 0 ? Math.floor(run / P) + 1 : Math.ceil(run / P) - 1;
+    const top = Math.max(u.def.speed, 54.5) * 0.85;
+    for (let k = 0; k < 5; k++) {
+      const jr = (first + dir * k) * P;
+      const jx = alongZ ? line : jr, jz = alongZ ? jr : line;
+      const tP = Math.abs(jr - run) / sp;
+      if (tP < 1.2) continue;                                   // too close to set up
+      const tU = (Math.abs(u.x - jx) + Math.abs(u.z - jz)) / top;
+      // coming up behind the player on their own road is not a cut-off
+      const behindOnRoad = (alongZ ? Math.abs(u.x - line) < R : Math.abs(u.z - line) < R) && ((alongZ ? u.z - run : u.x - run) * dir < 0);
+      if (behindOnRoad) return null;
+      if (tU < tP - 0.4) { u.cut = { x: jx, z: jz, tP, at: this.histT, alongZ }; return this.cutTarget(u, p); }
+    }
+    return null;
+  }
+  cutTarget(u, p) {
+    const c = u.cut, sp = Math.hypot(p.vx, p.vz);
+    const arrive = Math.hypot(c.x - p.x, c.z - p.z) / Math.max(sp, 1);
+    const ahead = ((c.x - p.x) * p.vx + (c.z - p.z) * p.vz) > 0;
+    if (!ahead) { u.cut = null; u.mode = "chase"; return null; }   // they went past it or turned off
+    // the player is nearly there: lunge at where they'll be
+    if (arrive < 0.9) return { x: p.x + p.vx * 0.35, z: p.z + p.vz * 0.35, lunge: true };
+    // otherwise get to the junction and sit across it
+    return { x: c.x, z: c.z, cut: true, arrive };
+  }
   target(u, p) {
     const psp = Math.hypot(p.vx, p.vz);
     // a slow player gets surrounded: each unit takes a side
@@ -325,12 +372,12 @@ export class Police {
       return { x: p.x + Math.sin(a) * r, z: p.z + Math.cos(a) * r, box: true };
     }
     if (u.mode === "intercept") {
-      // aim for where the player will be, along the road they are on
-      const sp = Math.hypot(p.vx, p.vz), d = u.dist;
-      const tAhead = clamp(d / Math.max(20, u.def.speed), 1.5, 5.5);
-      const tx = p.x + p.vx * tAhead, tz = p.z + p.vz * tAhead;
-      if (d < 45 || sp < 8) u.mode = "chase";
-      return { x: tx, z: tz };
+      const c = this.cutoff(u, p);
+      if (c) return c;
+      if (u.dist < 40) u.mode = "chase";
+      // nothing reachable in time: aim along where they are heading
+      const tAhead = clamp(u.dist / Math.max(20, u.def.speed), 1.5, 5.5);
+      return { x: p.x + p.vx * tAhead, z: p.z + p.vz * tAhead };
     }
     return this.perceived(u.def.react) || { x: p.x, z: p.z };
   }
@@ -410,11 +457,13 @@ export class Police {
     if (Math.abs(err) > 1.2) targetV = Math.min(targetV, 12);
     if (keepBack && u.dist < keepBack) targetV = u.dist < keepBack * 0.7 ? -6 : 4;
     // a unit that has fallen well behind pushes harder to close the gap
-    if (u.dist > 80 && !keepBack) targetV *= 1.22;
+    if (u.dist > 60 && !keepBack && !T.cut) targetV *= 1.3;
     const psp = Math.hypot(p.vx, p.vz);
     // brake in time to arrive at the player's speed rather than plough through
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
     if (T.box) targetV = Math.min(top, Math.max(2.5, dT * 2.2), arrive);  // ease in, and keep leaning on the car
+    else if (T.cut) targetV = dT < 10 ? 0 : Math.min(top, Math.sqrt(2 * 18 * Math.max(0, dT - 4)) + 2);
+    else if (T.lunge) targetV = top * 1.1;
     else if (u.dist < 30 && psp > 15 && Math.abs(err) < 0.4) targetV = top * 1.05;   // ram a moving car
     else targetV = Math.min(targetV, arrive * 1.15);
     // ahead of the player on their road and facing them: stop across it
@@ -427,7 +476,7 @@ export class Police {
       u.stuckT = Math.abs(vf) < 1.2 && targetV > 3 ? (u.stuckT || 0) + dt : 0;
       if (u.stuckT > 1.0 || (Math.abs(err) > 2.3 && u.dist < 18 && !T.box)) { u.revT = 1.2; u.stuckT = 0; }
     }
-    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * dt);
+    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * dt);
     else vf = Math.max(targetV, vf - 22 * dt);
     // yaw and grip, like the player's car but simpler
     const yawMax = lerp(2.2, 1.15, smooth(10, 50, sp)) * smooth(0, 6, sp);
@@ -765,6 +814,7 @@ export class Police {
     for (const s of this.shots) if (s.mk) s.mk.t = 0;
     for (const a of this.aims) if (a.mk) a.mk.t = 0;
     this.aims = [];
+    this.atkSaid = false; this.atkT = 0; this.bonusT = 0;
     this.shots = [];
     this.g.city.clearDynamic(d => !!d.rb);
     this.roadblocks = [];
