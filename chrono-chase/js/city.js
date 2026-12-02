@@ -250,7 +250,7 @@ export class City {
   buildGround() {
     const geo = new THREE.PlaneGeometry(1600, 1600, 1, 1);
     geo.rotateX(-Math.PI / 2);
-    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.0, envMapIntensity: 0.55 });
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5, metalness: 0.0, envMapIntensity: 0.18 });
     this.groundU = {
       uCar: { value: new THREE.Vector4(0, 0, 0, 1) },          // x, z, heading, lights on
       uCops: { value: Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0)) },
@@ -306,8 +306,10 @@ export class City {
                 vec3 Rv = vec3(V.x, -V.y, V.z);
                 float tt = ${(CITY.LAMP_HEIGHT - 0.1).toFixed(2)} / Rv.y;
                 vec2 hit = w + Rv.xz * tt;
-                float dr = distance(hit, head);
-                float sharp = mix(1.6, 6.0, rough);
+                vec2 dv = hit - head, vd = normalize(V.xz + 1e-4);
+                float da = dot(dv, vd), dp = dot(dv, vec2(-vd.y, vd.x));
+                float sharp = mix(1.4, 4.0, rough);
+                float dr = sqrt(da * da / 7.0 + dp * dp * 1.6);
                 // Fresnel: looking steeply down at the road you see the road, not the lamp
                 float fres = 0.12 + 0.88 * pow(1.0 - abs(V.y), 5.0);
                 refl += col * exp(-dr * dr / (sharp * sharp)) * (0.6 + 1.4 * (1.0 - rough)) * wet * fres;
@@ -328,7 +330,7 @@ export class City {
             alb = vec3(0.055, 0.057, 0.065) * (0.75 + 0.5 * n1) * (0.92 + 0.16 * n2);
             float puddle = smoothstep(0.52, 0.62, vnoise(w * 0.09 + 3.0) * 0.7 + n1 * 0.3);
             wetMask = mix(0.55, 1.0, puddle) * uWet;
-            rough = mix(0.42, 0.06, wetMask);
+            rough = mix(0.48, 0.24, wetMask);
             alb *= mix(1.0, 0.55, puddle);
             // markings on the road that runs along z (x near a line) and along x
             vec3 paint = vec3(0.0); float pm = 0.0;
@@ -371,7 +373,7 @@ export class City {
           // headlights: a warm cone thrown ahead of the car
           vec2 rel = w - uCar.xy; vec2 fw = vec2(sin(uCar.z), cos(uCar.z));
           float fd = dot(rel, fw), ld = abs(dot(rel, vec2(fw.y, -fw.x)));
-          float cone = step(1.8, fd) * (1.0 - smoothstep(0.55 + fd * 0.22, 1.2 + fd * 0.3, ld)) * (1.0 / (1.0 + fd * fd * 0.0035)) * uCar.w;
+          float cone = smoothstep(1.0, 4.0, fd) * (1.0 - smoothstep(0.55 + fd * 0.22, 1.2 + fd * 0.3, ld)) * (1.0 / (1.0 + fd * fd * 0.0035)) * uCar.w;
           vec3 headL = vec3(1.0, 0.92, 0.78) * cone * 1.7 * (1.0 - smoothstep(30.0, 52.0, fd));
           // police light washing the road around each unit
           vec3 copL = vec3(0.0);
@@ -490,7 +492,8 @@ export class City {
             float dist = length(vWorld - cameraPosition);
             float px = max(aa.x, aa.y);
             float far = max(smoothstep(110.0, 220.0, dist), smoothstep(0.07, 0.22, px));
-            wcol = mix(wcol, lc * litFrac * 0.7, far); wmask = mix(wmask, 0.6, far);
+            vec3 avgLit = mix(warm, cool, 0.3 + 0.3 * fract(seed * 5.3)) * litFrac * 0.55 * (0.85 + 0.3 * hb(vec3(fl, 2.0, seed * 7.0)));
+            wcol = mix(wcol, avgLit, far); wmask = mix(wmask, 0.6, far);
             // floor slabs and panel joints so the wall is not a void
             float slab = 1.0 - smoothstep(0.0, 0.06, abs(f.y - 0.04)) * 0.5;
             float joint = 1.0 - (1.0 - smoothstep(0.0, aa.x + 0.01, abs(f.x - 0.0))) * 0.35;

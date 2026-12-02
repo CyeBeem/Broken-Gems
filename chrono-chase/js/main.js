@@ -72,7 +72,7 @@ const ghostGeo = await silhouette("player");
    light bars throw red and blue onto it. */
 const lampLights = [0, 1].map(() => { const l = new THREE.PointLight(0xffb878, 0, 24, 1.4); scene.add(l); return l; });
 const carFill = new THREE.PointLight(0x8a7cff, 5, 16, 1.2); scene.add(carFill);
-const copLights = (quality === "low" ? [0] : [0, 1]).map(() => { const l = new THREE.PointLight(0xff2030, 0, 26, 1.5); scene.add(l); return l; });
+const copLights = (quality === "low" ? [0] : [0, 1]).map(() => { const l = new THREE.PointLight(0xff2030, 0, 24, 2); scene.add(l); return l; });
 const nearLamps = [];
 
 const cam = new ChaseCam(viewW() / viewH());
@@ -551,6 +551,15 @@ function step(dt) {
 }
 
 /* ── per-frame ───────────────────────────────────────────────────────────── */
+const _blk = [];
+function camBlockers(c) {
+  _blk.length = 0;
+  for (const u of G.police.units) {
+    if (u.gone || AIR_ROLES.has(u.role) || Math.abs(u.x - c.x) > 16 || Math.abs(u.z - c.z) > 16) continue;
+    _blk.push({ x: u.x, z: u.z, r: u.len * 0.5, h: (u.y || 0) + (u.hgt || 1.6) });
+  }
+  return _blk;
+}
 let acc = 0, last = performance.now();
 const FIXED = 1 / 60;
 const v3 = new THREE.Vector3();
@@ -621,8 +630,9 @@ function frame(dtReal) {
     const on = s => (s < 0.12 || (s > 0.22 && s < 0.34)) ? 1 : 0;
     const r = on((t * 1.6) % 1), b = on((t * 1.6 + 0.5) % 1);
     l.color.setRGB(r ? 1 : 0.1, 0.08, b ? 1 : 0.1);
-    l.intensity = (r || b) ? 55 : 4;
-    l.position.set(u.x, (u.y || 0) + 2.4, u.z);
+    // sits above the light bar, so it washes the road and the player, not its own flanks
+    l.intensity = (r || b) ? 26 : 2;
+    l.position.set(u.x, (u.y || 0) + (u.hgt || 1.6) + 1.2, u.z);
   });
   for (const s of G.sprays) fx.spray(s.x, s.z, Math.min(1, s.t));
 
@@ -647,7 +657,7 @@ function frame(dtReal) {
     cam.cam.rotateZ(0.06 * Math.sin(k.t * 0.7));
     camera = cam.cam;
   } else {
-    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: (G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0) + (G.slowmo ? 0.45 * (1 - G.slowmo.t / 0.8) : 0), back: input.back });
+    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, blockers: camBlockers(c), boost: G.skills.boost, warpKick: (G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0) + (G.slowmo ? 0.45 * (1 - G.slowmo.t / 0.8) : 0), back: input.back });
   }
   fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));

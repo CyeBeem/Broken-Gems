@@ -58,6 +58,14 @@ export class ChaseCam {
         want.lerp(new THREE.Vector3(s.x, s.y + height, s.z), 0.3);
       }
     }
+    // a vehicle parked where the camera wants to be: rise up and over it
+    let lift = 0;
+    for (const o of ctx.blockers || []) {
+      const d = Math.hypot(want.x - o.x, want.z - o.z), r = o.r + 1.2;
+      if (d < r) lift = Math.max(lift, (o.h + 1.6) * (1 - d / r * 0.5));
+    }
+    this.lift = damp(this.lift || 0, lift, lift > (this.lift || 0) ? 10 : 2, dt);
+    want.y = Math.max(want.y, s.y + this.lift);
     this.lag.multiplyScalar(Math.exp(-9 * (ctx.realDt || dt)));
     this.pos.copy(want).add(this.lag);
 

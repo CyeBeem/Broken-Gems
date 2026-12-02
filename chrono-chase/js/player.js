@@ -66,7 +66,7 @@ export function stepCar(s, c, dt, city) {
     // in the air: turn the nose, keep the momentum
     s.yawRate = damp(s.yawRate, s.steer * 2.6, 5, dt);
     s.drift = damp(s.drift, 0, 1, dt);
-    s.pitch = clamp((s.pitch || 0) + ((c.throttle || 0) - (c.brake || 0)) * 1.6 * dt, -0.8, 0.8);
+    s.pitch = damp(s.pitch || 0, ((c.throttle || 0) - (c.brake || 0)) * 0.32, 3, dt);
     vf *= Math.exp(-0.05 * dt);
   }
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);

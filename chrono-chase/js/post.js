@@ -68,7 +68,7 @@ export class Post {
     this.U = {
       tScene: { value: null }, tBloom: { value: null },
       uBloom: { value: 0.75 }, uExposure: { value: 1.05 }, uRes: { value: new THREE.Vector2(1, 1) },
-      uTime: { value: 0 }, uRadial: { value: 0 }, uChroma: { value: 0.0015 }, uGrain: { value: 0.035 },
+      uTime: { value: 0 }, uRadial: { value: 0 }, uChroma: { value: 0.0015 }, uGrain: { value: 0.022 },
       uVignette: { value: 0.32 }, uDamage: { value: 0 }, uFlash: { value: 0 }, uFlashCol: { value: new THREE.Color(1, 1, 1) },
       uSat: { value: 1.08 }, uBoost: { value: 0 },
       uStop: { value: new THREE.Vector4(0.5, 0.5, 0, 0) },      // centre x, y, progress, mode (1 warp, 2 rewind)
@@ -184,7 +184,7 @@ const FINAL = `
       vec3 acc = col; float wsum = 1.0;
       for (int k = 1; k <= 6; k++) {
         float t = float(k) / 6.0;
-        acc += texture2D(tScene, uv - ctr * t * uRadial * 0.09).rgb * (1.0 - t * 0.5);
+        acc += texture2D(tScene, uv - ctr * t * uRadial * 0.065).rgb * (1.0 - t * 0.5);
         wsum += 1.0 - t * 0.5;
       }
       col = mix(col, acc / wsum, smoothstep(0.08, 0.5, length(ctr)));

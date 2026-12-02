@@ -709,7 +709,15 @@ export class Police {
       const A = U[a]; if (A.gone || AIR_ROLES.has(A.role)) continue;
       for (let b = a + 1; b < U.length; b++) {
         const B = U[b]; if (B.gone || AIR_ROLES.has(B.role)) continue;
-        const dx = B.x - A.x, dz = B.z - A.z, d = Math.hypot(dx, dz), m = A.rad + B.rad;
+        if (Math.abs(B.x - A.x) > 12 || Math.abs(B.z - A.z) > 12) continue;
+        // each vehicle is two circles along its length: find the closest pair
+        const afx = Math.sin(A.yaw), afz = Math.cos(A.yaw), bfx = Math.sin(B.yaw), bfz = Math.cos(B.yaw);
+        let best = 1e9, dx = 0, dz = 0;
+        for (const sa of [A.len * 0.28, -A.len * 0.28]) for (const sb of [B.len * 0.28, -B.len * 0.28]) {
+          const ex = (B.x + bfx * sb) - (A.x + afx * sa), ez = (B.z + bfz * sb) - (A.z + afz * sa), e = ex * ex + ez * ez;
+          if (e < best) { best = e; dx = ex; dz = ez; }
+        }
+        const d = Math.sqrt(best), m = A.rad + B.rad;
         if (d >= m || d < 1e-4) continue;
         const nx = dx / d, nz = dz / d, pen = (m - d) * 0.5;
         const ma = A.parked ? 1e6 : (A.def.mass || 1), mb = B.parked ? 1e6 : (B.def.mass || 1);
