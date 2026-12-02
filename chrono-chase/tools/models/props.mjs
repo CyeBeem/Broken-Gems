@@ -15,8 +15,23 @@ function stop_sign() {
   pole(n, 2.4, 0.035, "metal");
   n.put("sign_red", extrude(octagon(0.38), 0.025), X().t(0, 2.3, 0.04));
   n.put("sign_white", extrude(octagon(0.41), 0.02), X().t(0, 2.3, 0.025));
-  // white letter bars (reads as STOP at road distance)
-  for (let k = 0; k < 4; k++) n.put("sign_white", box(0.1, 0.16, 0.01), X().t(-0.21 + k * 0.14, 2.3, 0.058));
+  n.put("metal", extrude(octagon(0.412), 0.006), X().t(0, 2.3, 0.012));          // bare metal back
+  // S T O P from strokes: each letter 0.1 wide, 0.17 tall
+  const W = 0.1, H = 0.17, th = 0.022, z = 0.058, y0 = 2.3;
+  const hbar = (cx, y) => n.put("sign_white", box(W, th, 0.01), X().t(cx, y0 + y, z));
+  const vbar = (cx, y, h) => n.put("sign_white", box(th, h, 0.01), X().t(cx, y0 + y, z));
+  const xs = [-0.195, -0.065, 0.065, 0.195];
+  // S
+  hbar(xs[0], H / 2 - th / 2); hbar(xs[0], 0); hbar(xs[0], -H / 2 + th / 2);
+  vbar(xs[0] - W / 2 + th / 2, H / 4, H / 2); vbar(xs[0] + W / 2 - th / 2, -H / 4, H / 2);
+  // T
+  hbar(xs[1], H / 2 - th / 2); vbar(xs[1], -th / 2, H - th);
+  // O
+  hbar(xs[2], H / 2 - th / 2); hbar(xs[2], -H / 2 + th / 2);
+  vbar(xs[2] - W / 2 + th / 2, 0, H); vbar(xs[2] + W / 2 - th / 2, 0, H);
+  // P
+  hbar(xs[3], H / 2 - th / 2); hbar(xs[3], 0);
+  vbar(xs[3] - W / 2 + th / 2, 0, H); vbar(xs[3] + W / 2 - th / 2, H / 4, H / 2);
   n.extras = { kind: "prop", mass: 1, size: [0.8, 2.7, 0.2], name: "stop sign" };
   return n;
 }

@@ -387,8 +387,8 @@ export const MATS = {
   concrete:      { c: hex(0x5E6066), m: 0.0, r: 0.9 },
   asphalt:       { c: hex(0x1C1D21), m: 0.0, r: 0.85 },
   wood:          { c: hex(0x5A3D26), m: 0.0, r: 0.8 },
-  sign_red:      { c: hex(0xB0141C), m: 0.1, r: 0.45 },
-  sign_white:    { c: hex(0xF2F2F2), m: 0.05, r: 0.4 },
+  sign_red:      { c: hex(0xB0141C), m: 0.1, r: 0.45, e: hex(0x6A0A12), s: 0.7 },   // retroreflective
+  sign_white:    { c: hex(0xF2F2F2), m: 0.05, r: 0.4, e: hex(0x8A8A8A), s: 0.5 },
   sign_yellow:   { c: hex(0xE8B21C), m: 0.05, r: 0.45 },
   sign_blue:     { c: hex(0x1E4FA8), m: 0.05, r: 0.45 },
   sign_green:    { c: hex(0x1C6B3A), m: 0.05, r: 0.45 },
