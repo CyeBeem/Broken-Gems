@@ -441,9 +441,11 @@ export class City {
         .replace("#include <common>", `#include <common>
           varying vec4 vB; varying vec3 vLocal; varying vec3 vSize; varying vec3 vWN; varying vec3 vWorld;
           uniform vec4 uCops[8]; uniform float uTime; uniform float uCopTime;
-          float hb(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }`)
+          /* well-conditioned hash: the same input gives the same answer on every pixel */
+          float hb(vec3 p) { p = floor(p * 64.0 + 0.5) / 64.0; return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }`)
         .replace("#include <map_fragment>", `#include <map_fragment>
-          float seed = vB.x, style = vB.y, baseY = vB.z;
+          // per-building values arrive interpolated; snap them so no pixel disagrees
+          float seed = floor(vB.x * 4096.0 + 0.5) / 4096.0, style = floor(vB.y + 0.5), baseY = floor(vB.z * 100.0 + 0.5) / 100.0;
           vec3 wcol = vec3(0.0); float wmask = 0.0; vec3 fac;
           vec3 pal = vec3(0.12, 0.12, 0.14);
           if (style < 0.5) pal = vec3(0.10, 0.11, 0.14);          // concrete grid
@@ -494,7 +496,7 @@ export class City {
             float joint = 1.0 - (1.0 - smoothstep(0.0, aa.x + 0.01, abs(f.x - 0.0))) * 0.35;
             fac *= slab * joint * (0.85 + 0.3 * hb(vec3(bx, fl, 3.0)));
             fac = mix(fac, vec3(0.02, 0.025, 0.035), win * (1.0 - far));
-            rgh = mix(rgh, 0.08, win); mtl = mix(mtl, 0.6, win);
+            rgh = mix(rgh, 0.35, win); mtl = mix(mtl, 0.15, win);
             // shop fronts at street level
             if (baseY < 0.5 && y < 4.4) {
               float shop = step(0.35, y) * step(y, 3.8);
