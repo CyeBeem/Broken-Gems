@@ -72,31 +72,59 @@ export class Audio {
   }
 
   // ── engine ────────────────────────────────────────────────────────────────
+  /* The engine is not an oscillator. It is one recorded-style cycle of an
+     inline-four -- eight firing pulses, each a short burst of combustion
+     noise ringing through the exhaust -- looped and played faster as the
+     revs rise. Slight jitter in every pulse keeps it from sounding clean. */
+  engineCycle() {
+    const c = this.ctx, sr = c.sampleRate, fire = 40, n = 8, len = Math.round(sr * n / fire);
+    const b = c.createBuffer(1, len, sr), d = b.getChannelData(0);
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < n; k++) {
+      const t0 = Math.round((k / fire + (rnd() - 0.5) * 0.0016) * sr), amp = 0.75 + rnd() * 0.35;
+      const ring = 95 + rnd() * 30, body = 48 + rnd() * 8;
+      for (let i = 0; i < sr * 0.045; i++) {
+        const t = i / sr, idx = (t0 + i) % len;
+        const crack = (rnd() * 2 - 1) * Math.exp(-t / 0.0025);                 // the bang
+        const pipe = Math.sin(2 * Math.PI * ring * t + rnd() * 0.3) * Math.exp(-t / 0.009);   // exhaust ring
+        const thump = Math.sin(2 * Math.PI * body * t) * Math.exp(-t / 0.016);
+        const hiss = (rnd() * 2 - 1) * Math.exp(-t / 0.012) * 0.35;
+        d[idx] += amp * (crack * 0.55 + pipe * 0.45 + thump * 0.7 + hiss);
+      }
+    }
+    let peak = 0; for (let i = 0; i < len; i++) peak = Math.max(peak, Math.abs(d[i]));
+    for (let i = 0; i < len; i++) d[i] /= peak;
+    return b;
+  }
   buildEngine() {
     const c = this.ctx;
     const e = this.eng = {};
     e.out = c.createGain(); e.out.gain.value = 0; e.out.connect(this.sfx);
-    e.lp = c.createBiquadFilter(); e.lp.type = "lowpass"; e.lp.Q.value = 2.2;
-    e.drive = this.shaper(3);
+    e.lp = c.createBiquadFilter(); e.lp.type = "lowpass"; e.lp.Q.value = 0.8;
+    e.drive = this.shaper(1.8);
     e.drive.connect(e.lp).connect(e.out);
-    e.mix = c.createGain(); e.mix.gain.value = 0.32; e.mix.connect(e.drive);
-    e.o1 = c.createOscillator(); e.o1.type = "sawtooth";
-    e.o2 = c.createOscillator(); e.o2.type = "square";
-    e.o3 = c.createOscillator(); e.o3.type = "sawtooth";
-    const g2 = c.createGain(); g2.gain.value = 0.55; const g3 = c.createGain(); g3.gain.value = 0.28;
-    e.o1.connect(e.mix); e.o2.connect(g2).connect(e.mix); e.o3.connect(g3).connect(e.mix);
-    // intake roar
-    e.n = this.noise(); e.nbp = c.createBiquadFilter(); e.nbp.type = "bandpass"; e.nbp.Q.value = 0.9;
+    e.buf = this.engineCycle();
+    // main voice, and the same cycle an octave down for the exhaust boom
+    e.src = c.createBufferSource(); e.src.buffer = e.buf; e.src.loop = true;
+    e.sub = c.createBufferSource(); e.sub.buffer = e.buf; e.sub.loop = true;
+    const subLp = c.createBiquadFilter(); subLp.type = "lowpass"; subLp.frequency.value = 160;
+    e.subG = c.createGain(); e.subG.gain.value = 0.6;
+    e.src.connect(e.drive);
+    e.sub.connect(subLp).connect(e.subG).connect(e.out);
+    // intake roar under load
+    e.n = this.noise(); e.nbp = c.createBiquadFilter(); e.nbp.type = "bandpass"; e.nbp.Q.value = 0.7;
     e.ng = c.createGain(); e.ng.gain.value = 0;
     e.n.connect(e.nbp).connect(e.ng).connect(e.out);
-    // turbo whistle
-    e.tw = c.createOscillator(); e.tw.type = "sine"; e.twg = c.createGain(); e.twg.gain.value = 0;
-    e.tw.connect(e.twg).connect(this.sfx);
-    for (const o of [e.o1, e.o2, e.o3, e.n, e.tw]) o.start();
+    // turbo: a breathy whoosh that rises, not a whistle
+    e.tn = this.noise(); e.tbp = c.createBiquadFilter(); e.tbp.type = "bandpass"; e.tbp.Q.value = 4;
+    e.tg = c.createGain(); e.tg.gain.value = 0;
+    e.tn.connect(e.tbp).connect(e.tg).connect(this.sfx);
+    e.src.start(); e.sub.start(0, 0.013); e.n.start(); e.tn.start();
   }
+
   buildLoops() {
     const c = this.ctx, mk = (type, f, q) => { const s = this.noise(), b = c.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; const g = c.createGain(); g.gain.value = 0; s.connect(b).connect(g).connect(this.sfx); s.start(); return { s, b, g }; };
-    this.tyre = mk("bandpass", 1500, 5);
+    this.tyre = mk("bandpass", 1100, 2.2);
     this.tyreLfo = c.createOscillator(); this.tyreLfo.frequency.value = 7; const lg = c.createGain(); lg.gain.value = 180;
     this.tyreLfo.connect(lg).connect(this.tyre.b.frequency); this.tyreLfo.start();
     this.wind = mk("lowpass", 500, 0.5);
@@ -129,18 +157,18 @@ export class Audio {
     this.shiftCut = Math.max(0, this.shiftCut - dt);
     const thr = this.shiftCut > 0 ? 0.15 : car.throttle;
     this.rpm += (rpm - this.rpm) * Math.min(1, dt * (this.shiftCut > 0 ? 22 : 9));
-    const f0 = this.rpm / 60 * 2;
-    e.o1.frequency.setTargetAtTime(f0, t, 0.02);
-    e.o2.frequency.setTargetAtTime(f0 * 0.5, t, 0.02);
-    e.o3.frequency.setTargetAtTime(f0 * 2.01, t, 0.02);
-    e.lp.frequency.setTargetAtTime(260 + this.rpm * 0.22 + thr * 1500, t, 0.03);
-    e.out.gain.setTargetAtTime(0.18 + thr * 0.2 + this.rpm / 8000 * 0.12, t, 0.04);
+    const rate = this.rpm / 1200;
+    e.src.playbackRate.setTargetAtTime(rate, t, 0.02);
+    e.sub.playbackRate.setTargetAtTime(rate * 0.5, t, 0.02);
+    e.lp.frequency.setTargetAtTime(380 + this.rpm * 0.32 + thr * 1800, t, 0.03);
+    e.out.gain.setTargetAtTime(0.3 + thr * 0.3 + this.rpm / 8000 * 0.15, t, 0.04);
+    e.subG.gain.setTargetAtTime(0.5 + thr * 0.4, t, 0.05);
     e.nbp.frequency.setTargetAtTime(600 + this.rpm * 0.25, t, 0.05);
     e.ng.gain.setTargetAtTime(thr * 0.06 + 0.01, t, 0.05);
     // turbo: spool on throttle, blow off when you lift
     this.boostP += ((thr > 0.5 && this.rpm > 3500 ? 1 : 0) - this.boostP) * Math.min(1, dt * (thr > 0.5 ? 1.4 : 5));
-    e.tw.frequency.setTargetAtTime(1800 + this.boostP * 3200, t, 0.05);
-    e.twg.gain.setTargetAtTime(this.boostP * 0.018, t, 0.05);
+    e.tbp.frequency.setTargetAtTime(1200 + this.boostP * 2600, t, 0.05);
+    e.tg.gain.setTargetAtTime(this.boostP * 0.035, t, 0.05);
     if (this.lastThrottle > 0.5 && car.throttle < 0.2 && this.boostP > 0.5) this.blowOff(this.boostP);
     // overrun crackle
     if (car.throttle < 0.1 && this.rpm > 3800 && Math.random() < dt * 9) this.pop();
@@ -154,8 +182,8 @@ export class Audio {
     this.rocket.g.gain.setTargetAtTime(car.rocket * 0.5, t, 0.04);
     this.rocket.b.frequency.setTargetAtTime(300 + car.rocket * 1500, t, 0.04);
     this.rrg.gain.setTargetAtTime(car.rocket * 0.3, t, 0.05);
-    this.humG.gain.setTargetAtTime(car.boost ? 0.05 : 0, t, 0.04);
-    if (car.boost && Math.random() < dt * 30) this.crackle(0.05);
+    this.humG.gain.setTargetAtTime(0, t, 0.04);
+    if (car.boost && Math.random() < dt * 40) this.crackle(0.07);
 
     // helicopter rotor thump: nearest one
     const hv = world.heli ? clamp(1 - world.heli / 120, 0, 1) : 0;
@@ -198,52 +226,51 @@ export class Audio {
   }
 
   // ── one-shots ─────────────────────────────────────────────────────────────
+  /* A short burst of noise through a narrow band: metal, glass, impacts --
+     ringing without any pure tone in it. */
+  ring(o, at, f, q, peak, dur) {
+    const c = this.ctx, s = this.noise(false), b = c.createBiquadFilter(), g = c.createGain();
+    b.type = "bandpass"; b.frequency.value = f; b.Q.value = q;
+    g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(peak, at + 0.003); g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    s.connect(b).connect(g).connect(o); s.start(at, Math.random()); s.stop(at + dur + 0.02);
+  }
   crash(intensity, x, z) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out(x, z, 30);
     const k = clamp(intensity, 0.1, 1.5);
-    // body thump
-    const th = c.createOscillator(), tg = c.createGain();
-    th.frequency.setValueAtTime(110, t); th.frequency.exponentialRampToValueAtTime(38, t + 0.25);
-    tg.gain.setValueAtTime(0.0001, t); tg.gain.exponentialRampToValueAtTime(0.7 * k, t + 0.008); tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
-    th.connect(tg).connect(o); th.start(t); th.stop(t + 0.45);
-    // crunch
+    // the body hit: low, short, felt more than heard
+    const th = this.noise(false), tl = c.createBiquadFilter(), tg = c.createGain();
+    tl.type = "lowpass"; tl.frequency.setValueAtTime(320, t); tl.frequency.exponentialRampToValueAtTime(80, t + 0.25);
+    tg.gain.setValueAtTime(0.0001, t); tg.gain.exponentialRampToValueAtTime(1.2 * k, t + 0.006); tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    th.connect(tl).connect(tg).connect(o); th.start(t, Math.random()); th.stop(t + 0.4);
+    // crunch of panels
     const n = this.noise(false), b = c.createBiquadFilter(), ng = c.createGain();
-    b.type = "lowpass"; b.frequency.value = 2400;
-    ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.5 * k, t + 0.006); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
-    n.connect(b).connect(ng).connect(o); n.start(t, Math.random()); n.stop(t + 0.3);
-    // sheet metal: inharmonic partials
-    for (const [f, d] of [[310, 0.5], [737, 0.35], [1187, 0.25], [1903, 0.18]]) {
-      const m = c.createOscillator(), mg = c.createGain();
-      m.frequency.value = f * (0.94 + Math.random() * 0.12);
-      mg.gain.setValueAtTime(0.0001, t); mg.gain.exponentialRampToValueAtTime(0.06 * k, t + 0.004); mg.gain.exponentialRampToValueAtTime(0.0001, t + d);
-      m.connect(mg).connect(o); m.start(t); m.stop(t + d + 0.02);
-    }
+    b.type = "bandpass"; b.frequency.value = 1400 + Math.random() * 600; b.Q.value = 0.6;
+    ng.gain.setValueAtTime(0.0001, t); ng.gain.exponentialRampToValueAtTime(0.45 * k, t + 0.004); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+    n.connect(b).connect(ng).connect(o); n.start(t, Math.random()); n.stop(t + 0.25);
+    // sheet metal settling: a few narrow noisy rings, staggered
+    for (const [f, d] of [[420, 0.35], [980, 0.25], [2300, 0.18]]) this.ring(o, t + Math.random() * 0.03, f * (0.9 + Math.random() * 0.2), 14, 0.08 * k, d);
+    if (k > 0.6) for (let i = 0; i < 4; i++) this.ring(o, t + 0.05 + Math.random() * 0.25, 2500 + Math.random() * 3000, 8, 0.03 * k, 0.06);   // debris ticks
   }
+
   smash(kind, x, z) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out(x, z, 20);
     const metal = /sign|light|lamp|meter|pole|hydrant|bollard|mailbox|box/.test(kind);
     const n = this.noise(false), b = c.createBiquadFilter(), g = c.createGain();
-    b.type = "bandpass"; b.frequency.value = metal ? 2200 : 900; b.Q.value = 1.4;
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+    b.type = "lowpass"; b.frequency.value = metal ? 3000 : 1400;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.45, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
     n.connect(b).connect(g).connect(o); n.start(t, Math.random()); n.stop(t + 0.2);
-    if (metal) for (const f of [523, 1340, 2210]) {
-      const m = c.createOscillator(), mg = c.createGain(); m.type = "triangle"; m.frequency.value = f * (0.9 + Math.random() * 0.2);
-      mg.gain.setValueAtTime(0.0001, t); mg.gain.exponentialRampToValueAtTime(0.05, t + 0.003); mg.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
-      m.connect(mg).connect(o); m.start(t); m.stop(t + 0.62);
-    }
+    if (metal) { this.ring(o, t, 600 + Math.random() * 300, 18, 0.12, 0.45); this.ring(o, t + 0.01, 1700 + Math.random() * 500, 16, 0.06, 0.3); }
     if (/glass|booth|stop|vending/.test(kind)) this.glass(o, t);
+    // it lands a moment later
+    this.ring(o, t + 0.35 + Math.random() * 0.2, 300, 3, 0.15, 0.12);
   }
+
   glass(o, t) {
-    const c = this.ctx;
-    for (let k = 0; k < 6; k++) {
-      const m = c.createOscillator(), g = c.createGain(), at = t + Math.random() * 0.12;
-      m.type = "sine"; m.frequency.value = 2500 + Math.random() * 4000;
-      g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.03, at + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.25);
-      m.connect(g).connect(o); m.start(at); m.stop(at + 0.3);
-    }
+    for (let k = 0; k < 9; k++) this.ring(o, t + Math.random() * 0.18, 3000 + Math.random() * 5000, 10, 0.05, 0.05 + Math.random() * 0.08);
   }
+
   explode(x, z, size = 1) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out(x, z, 60);
@@ -267,12 +294,15 @@ export class Audio {
   zap() {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out();
-    const m = c.createOscillator(), g = c.createGain(); m.type = "sawtooth";
-    m.frequency.setValueAtTime(1800, t); m.frequency.exponentialRampToValueAtTime(140, t + 0.18);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.2, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-    m.connect(g).connect(o); m.start(t); m.stop(t + 0.22);
-    for (let k = 0; k < 5; k++) setTimeout(() => this.crackle(0.12), k * 25);
+    // an arc: a dense crackle with a snap at the front
+    this.ring(o, t, 4200, 1.5, 0.35, 0.03);
+    for (let k = 0; k < 10; k++) this.ring(o, t + Math.random() * 0.16, 1800 + Math.random() * 5000, 2, 0.08 + Math.random() * 0.06, 0.012 + Math.random() * 0.02);
+    const th = this.noise(false), tl = c.createBiquadFilter(), tg = c.createGain();
+    tl.type = "lowpass"; tl.frequency.value = 250;
+    tg.gain.setValueAtTime(0.0001, t); tg.gain.exponentialRampToValueAtTime(0.4, t + 0.005); tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+    th.connect(tl).connect(tg).connect(o); th.start(t, Math.random()); th.stop(t + 0.15);
   }
+
   whoosh(x, z, amt = 1) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out(x, z, 12);
@@ -283,48 +313,41 @@ export class Audio {
   }
 
   /* Stopped time. rewind = the tape-run-backwards version. */
+  /* Stopped time: an inhaled swell of air, a deep hit that blooms into a
+     huge room, a bell-like shimmer made of noise, the clock ticking, and the
+     air rushing back. Rewind runs the swell backwards and adds tape flutter. */
   timeStop(rewind, freeze = 0.42, instant = false) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out();
-    const send = c.createGain(); send.gain.value = 0.9; send.connect(this.verbSend);
-    const hit = t + (instant ? 0.0 : 0.22);
-    if (instant) freeze = 0.14;
-    // 1. reversed swell into the hit
+    const send = c.createGain(); send.gain.value = 1.2; send.connect(this.verbSend);
+    const hit = t + (instant ? 0 : 0.22);
+    if (instant) freeze = 0.16;
     if (!instant) {
-    const n = this.noise(false), b = c.createBiquadFilter(), g = c.createGain();
-    b.type = "lowpass"; b.frequency.setValueAtTime(200, t); b.frequency.exponentialRampToValueAtTime(7000, hit);
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.55, hit - 0.005); g.gain.exponentialRampToValueAtTime(0.0001, hit + 0.03);
-    n.connect(b).connect(g).connect(o); n.start(t, Math.random()); n.stop(hit + 0.05);
-    const rise = c.createOscillator(), rg = c.createGain(); rise.type = rewind ? "sawtooth" : "sine";
-    if (rewind) { rise.frequency.setValueAtTime(900, t); rise.frequency.exponentialRampToValueAtTime(60, t + 0.12); rise.frequency.exponentialRampToValueAtTime(700, hit); }
-    else { rise.frequency.setValueAtTime(70, t); rise.frequency.exponentialRampToValueAtTime(520, hit); }
-    rg.gain.setValueAtTime(0.0001, t); rg.gain.exponentialRampToValueAtTime(rewind ? 0.12 : 0.18, hit - 0.01); rg.gain.exponentialRampToValueAtTime(0.0001, hit + 0.02);
-    rise.connect(rg).connect(o); rise.start(t); rise.stop(hit + 0.05);
+      const n = this.noise(false), b = c.createBiquadFilter(), g = c.createGain();
+      b.type = "bandpass"; b.Q.value = 0.8;
+      b.frequency.setValueAtTime(rewind ? 3000 : 300, t); b.frequency.exponentialRampToValueAtTime(rewind ? 400 : 4000, hit);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, hit - 0.01); g.gain.exponentialRampToValueAtTime(0.0001, hit + 0.02);
+      n.connect(b).connect(g).connect(o); n.start(t, Math.random()); n.stop(hit + 0.05);
     }
-    // 2. the hit: a sub drop and a metal ring
-    const sub = c.createOscillator(), sg = c.createGain();
-    sub.frequency.setValueAtTime(78, hit); sub.frequency.exponentialRampToValueAtTime(27, hit + 0.9);
-    sg.gain.setValueAtTime(0.0001, hit); sg.gain.exponentialRampToValueAtTime(1.0, hit + 0.006); sg.gain.exponentialRampToValueAtTime(0.0001, hit + 1.4);
-    sub.connect(sg).connect(o); sub.start(hit); sub.stop(hit + 1.5);
-    const base = rewind ? 392 : 311;
-    for (const [r, d, a] of [[1, 2.2, 0.09], [2.76, 1.6, 0.06], [5.4, 1.1, 0.04], [8.93, 0.7, 0.025]]) {
-      const m = c.createOscillator(), mg = c.createGain(); m.frequency.value = base * r;
-      mg.gain.setValueAtTime(0.0001, hit); mg.gain.exponentialRampToValueAtTime(a, hit + 0.004); mg.gain.exponentialRampToValueAtTime(0.0001, hit + d);
-      m.connect(mg); mg.connect(o); mg.connect(send); m.start(hit); m.stop(hit + d + 0.05);
-    }
-    // 3. the stopped clock
-    for (let k = 0; k < (instant ? 0 : 3); k++) {
-      const at = hit + 0.09 + k * (freeze / 3.2), s = this.noise(false), f = c.createBiquadFilter(), tg = c.createGain();
-      f.type = "bandpass"; f.frequency.value = k % 2 ? 3200 : 2600; f.Q.value = 8;
-      tg.gain.setValueAtTime(0.0001, at); tg.gain.exponentialRampToValueAtTime(0.35, at + 0.002); tg.gain.exponentialRampToValueAtTime(0.0001, at + 0.04);
-      s.connect(f).connect(tg).connect(o); s.start(at, Math.random()); s.stop(at + 0.05);
-    }
-    // 4. time lets go
+    // the hit: a heavy low thud (filtered noise, pitched down), into the hall
+    const th = this.noise(false), tl = c.createBiquadFilter(), tg = c.createGain();
+    tl.type = "lowpass"; tl.Q.value = 3; tl.frequency.setValueAtTime(220, hit); tl.frequency.exponentialRampToValueAtTime(45, hit + 0.7);
+    tg.gain.setValueAtTime(0.0001, hit); tg.gain.exponentialRampToValueAtTime(instant ? 1.0 : 1.4, hit + 0.006); tg.gain.exponentialRampToValueAtTime(0.0001, hit + (instant ? 0.5 : 1.1));
+    th.connect(tl).connect(tg); tg.connect(o); tg.connect(send); th.start(hit, Math.random()); th.stop(hit + 1.2);
+    // shimmer: narrow bands of noise, like a struck plate heard far away
+    const base = rewind ? 520 : 410;
+    for (const [r, d, a] of [[1, 1.6, 0.1], [2.7, 1.1, 0.06], [5.1, 0.8, 0.04], [8.3, 0.5, 0.03]])
+      { const g = c.createGain(); g.connect(o); g.connect(send); this.ring(g, hit, base * r, 40, a * (instant ? 0.6 : 1), d * (instant ? 0.5 : 1)); }
+    // the stopped clock
+    for (let k = 0; k < (instant ? 0 : 3); k++) this.ring(o, hit + 0.09 + k * (freeze / 3.2), k % 2 ? 3200 : 2600, 8, 0.3, 0.04);
+    if (rewind) for (let k = 0; k < 6; k++) this.ring(o, hit + k * 0.06, 700 + k * 180, 3, 0.05, 0.08);   // tape flutter
+    // time lets go
     const end = hit + freeze, w = this.noise(false), wf = c.createBiquadFilter(), wg = c.createGain();
     wf.type = "bandpass"; wf.Q.value = 1.1; wf.frequency.setValueAtTime(rewind ? 600 : 4200, end); wf.frequency.exponentialRampToValueAtTime(rewind ? 3600 : 320, end + 0.38);
     wg.gain.setValueAtTime(0.0001, end); wg.gain.exponentialRampToValueAtTime(0.4, end + 0.06); wg.gain.exponentialRampToValueAtTime(0.0001, end + 0.42);
     w.connect(wf).connect(wg).connect(o); w.start(end, Math.random()); w.stop(end + 0.45);
   }
+
   ui(kind) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out();
