@@ -1,0 +1,678 @@
+/* The pursuit: every unit, its brain, the spawn director, roadblocks and
+   projectiles.
+
+   Ground units drive the road grid intersection to intersection. They chase
+   where the player WAS a reaction-time ago, extrapolated forward -- so a
+   straight line is tracked well, but a late turn at a junction leaves them
+   carrying on past it and having to come back round. That is the juke, and
+   it falls out of the model rather than being scripted. */
+
+import * as THREE from "three";
+import { UNITS, AIR_ROLES, CITY } from "./config.js";
+import { clamp, lerp, damp, wrapAngle, smooth, rng } from "./util.js";
+import { vehicleTemplate, instantiate } from "./assets.js";
+import { vaMaterial, vaMaterialFor } from "./materials.js";
+
+const P = CITY.PITCH, R = CITY.ROAD;
+const POLICE_LIGHTS = new Set(["cruiser", "interceptor", "suv", "pickup", "van", "moto", "unmarked", "hatchback", "highway",
+  "swat", "armored", "ramtruck", "jeep", "hovercruiser", "chrono", "heli", "heavyheli", "drone"]);
+
+const _walls = [];
+
+export class Police {
+  constructor(game) {
+    this.g = game;
+    this.units = [];
+    this.shots = [];
+    this.roadblocks = [];
+    this.templates = {};
+    this.loading = {};
+    this.baseMat = vaMaterial({});
+    this.hist = [];            // player history, for reaction delay
+    this.histT = 0;
+    this.spawnT = 2;
+    this.rbT = 30;
+    this.jetT = 12; this.gunshipT = 10;
+    this.r = rng(Date.now() & 0xffffff);
+    this.idSeq = 1;
+  }
+
+  // ── models ────────────────────────────────────────────────────────────────
+  need(type) {
+    if (this.templates[type]) return true;
+    if (!this.loading[type]) this.loading[type] = vehicleTemplate(type).then(t => { this.templates[type] = t; }).catch(e => console.warn("model", type, e));
+    return false;
+  }
+  preload(stars) { for (const [t, d] of Object.entries(UNITS)) if (d.unlock <= stars + 2) this.need(t); }
+
+  // ── player history ────────────────────────────────────────────────────────
+  record(p, dt) {
+    this.histT += dt;
+    this.hist.push({ t: this.histT, x: p.x, z: p.z, vx: p.vx, vz: p.vz, yaw: p.yaw });
+    while (this.hist.length > 2 && this.hist[0].t < this.histT - 2.2) this.hist.shift();
+  }
+  /* Where a unit with reaction time `lag` believes the player is: their old
+     position pushed forward along their old velocity. */
+  perceived(lag) {
+    const want = this.histT - lag;
+    let h = this.hist[0];
+    for (const e of this.hist) { if (e.t <= want) h = e; else break; }
+    if (!h) return null;
+    return { x: h.x + h.vx * lag, z: h.z + h.vz * lag, vx: h.vx, vz: h.vz };
+  }
+
+  // ── spawning ──────────────────────────────────────────────────────────────
+  rosterFor(stars, air) {
+    const out = [];
+    for (const [t, d] of Object.entries(UNITS)) {
+      if (d.unlock > stars) continue;
+      const isAir = AIR_ROLES.has(d.role);
+      if (isAir !== air) continue;
+      if (d.role === "jet" || d.role === "gunship") continue;   // handled separately
+      const w = 1 + 2.2 * (d.unlock / Math.max(1, stars)) + (stars - d.unlock < 4 ? 1.5 : 0);
+      out.push([t, w]);
+    }
+    return out;
+  }
+  pick(list) {
+    let s = 0; for (const [, w] of list) s += w;
+    let r = this.r() * s;
+    for (const [t, w] of list) { r -= w; if (r <= 0) return t; }
+    return list.length ? list[list.length - 1][0] : null;
+  }
+
+  /* A road point off to the side or ahead, out of sight. */
+  spawnPoint(p, air) {
+    const city = this.g.city;
+    for (let tries = 0; tries < 12; tries++) {
+      // mostly ahead, on the cross streets -- that is where a chase is won or lost
+      const ahead = Math.hypot(p.vx, p.vz) > 8 && this.r() < 0.72;
+      const a = Math.atan2(p.vx, p.vz) + (ahead ? (this.r() - 0.5) * Math.PI * 1.1 : Math.PI + (this.r() - 0.5) * Math.PI * 0.9);
+      const d = (ahead ? 130 : 110) + this.r() * 70;
+      let x = p.x + Math.sin(a) * d, z = p.z + Math.cos(a) * d;
+      if (air) return { x, z, yaw: Math.atan2(p.x - x, p.z - z) };
+      // snap onto the nearest road line, away from the junction
+      if (this.r() < 0.5) { x = city.roadLine(x) + (this.r() - 0.5) * 6; z = Math.floor(z / P) * P + P * (0.3 + this.r() * 0.4); }
+      else { z = city.roadLine(z) + (this.r() - 0.5) * 6; x = Math.floor(x / P) * P + P * (0.3 + this.r() * 0.4); }
+      if (!city.isRoad(x, z)) continue;
+      if (city.walls(x, z, 3).length) continue;
+      const onZ = city.onRoadZ(x);
+      const toward = onZ ? (p.z > z ? 0 : Math.PI) : (p.x > x ? Math.PI / 2 : -Math.PI / 2);
+      return { x, z, yaw: toward };
+    }
+    return null;
+  }
+
+  spawn(type, at, opts = {}) {
+    if (!this.need(type)) return null;
+    const def = UNITS[type], tpl = this.templates[type];
+    const mat = vaMaterialFor(this.baseMat);
+    const inst = instantiate(tpl, mat);
+    this.g.scene.add(inst.group);
+    const air = AIR_ROLES.has(def.role);
+    const u = {
+      id: this.idSeq++, type, def, role: def.role, obj: inst.group, h: inst.handles, mat,
+      x: at.x, y: air ? (def.role === "drone" ? 6 : 24) : 0, z: at.z, vx: 0, vy: 0, vz: 0, yaw: at.yaw, yawRate: 0, steer: 0,
+      hp: def.hp, maxHp: def.hp, mode: opts.mode || (this.r() < 0.4 ? "intercept" : "chase"), wp: null,
+      phase: mat.userData.phase.value, lights: POLICE_LIGHTS.has(type), fireT: 2 + this.r() * 2, wreck: 0, spin: 0,
+      jukeCd: 0, nearCd: 0, closeT: 0, parked: !!opts.parked, age: 0, warpT: 6 + this.r() * 4,
+      len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hover: def.role === "hover" || def.role === "chrono"
+    };
+    u.rad = Math.max(1.0, u.wid * 0.55);
+    if (!air && !u.parked) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }
+    this.units.push(u);
+    return u;
+  }
+
+  despawn(u) {
+    this.g.scene.remove(u.obj);
+    u.mat.dispose();
+    u.gone = true;
+  }
+
+  director(dt, stars, p) {
+    this.spawnT -= dt;
+    const ground = this.units.filter(u => !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.parked).length;
+    const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
+    const wantGround = Math.min(22, 2 + Math.floor(stars * 0.55));
+    const wantAir = stars >= 6 ? Math.min(5, 1 + Math.floor((stars - 6) / 9)) : 0;
+    if (this.spawnT <= 0) {
+      this.spawnT = lerp(2.6, 1.1, clamp(stars / 40, 0, 1));
+      if (ground < wantGround) {
+        const t = this.pick(this.rosterFor(stars, false));
+        const at = t && this.spawnPoint(p, false);
+        if (at) this.spawn(t, at);
+      } else if (airN < wantAir) {
+        const t = this.pick(this.rosterFor(stars, true));
+        const at = t && this.spawnPoint(p, true);
+        if (at) this.spawn(t, at);
+      }
+    }
+    // jets and the gunship work on their own clocks
+    if (stars >= UNITS.jet.unlock) { this.jetT -= dt; if (this.jetT <= 0) { this.jetT = lerp(22, 11, clamp((stars - 36) / 24, 0, 1)); this.jetRun(p); } }
+    if (stars >= UNITS.gunship.unlock && !this.units.some(u => u.role === "gunship" && !u.gone)) {
+      this.gunshipT -= dt;
+      if (this.gunshipT <= 0 && this.need("gunship")) this.spawn("gunship", { x: p.x + 150, z: p.z, yaw: 0 });
+    }
+    // roadblocks
+    if (stars >= 2) {
+      const layers = this.units.some(u => u.role === "layer" && !u.gone);
+      this.rbT -= dt * (layers ? 1.8 : 1);
+      if (this.rbT <= 0 || this.g.wantRoadblock) {
+        if (this.roadblock(p, stars)) { this.rbT = lerp(42, 22, clamp(stars / 40, 0, 1)) * (0.8 + this.r() * 0.4); this.g.wantRoadblock = false; }
+        else this.rbT = 3;
+      }
+    }
+  }
+
+  // ── roadblocks ────────────────────────────────────────────────────────────
+  /* Block the road where the player will be in about five seconds. */
+  roadblock(p, stars) {
+    const city = this.g.city;
+    const sp = Math.hypot(p.vx, p.vz);
+    if (sp < 15) return false;
+    const onZ = city.onRoadZ(p.x) && !city.onRoadX(p.z), onX = city.onRoadX(p.z) && !city.onRoadZ(p.x);
+    if (!onZ && !onX) return false;
+    let x, z, axis;
+    if (onZ) { axis = "z"; x = city.roadLine(p.x); z = p.z + Math.sign(p.vz) * clamp(Math.abs(p.vz) * 5, 70, 220); }
+    else { axis = "x"; z = city.roadLine(p.z); x = p.x + Math.sign(p.vx) * clamp(Math.abs(p.vx) * 5, 70, 220); }
+    // keep it off the junction itself
+    const run = axis === "z" ? z : x, seg = Math.floor(run / P) * P + P / 2, tl = run - seg;
+    if (Math.abs(tl) > P / 2 - CITY.BLOCK_EDGE - 6) { const v = seg + Math.sign(tl) * (P / 2 - CITY.BLOCK_EDGE - 8); if (axis === "z") z = v; else x = v; }
+    const rb = { axis, x, z, dir: axis === "z" ? Math.sign(p.vz) : Math.sign(p.vx), pieces: [], units: [], t: 28, passed: false, hit: false };
+    const rot = axis === "z" ? 0 : Math.PI / 2;
+    for (let k = -3; k <= 3; k++) {
+      if (k === -1 || k === 1) continue;    // gaps left for the parked cars
+      const off = k * 2.6;
+      const piece = { type: Math.abs(k) === 3 ? "jersey" : "barrier", x: axis === "z" ? x + off : x, z: axis === "z" ? z : z + off, rot, rb };
+      rb.pieces.push(city.addDynamic(piece));
+    }
+    if (stars >= 10) for (const s of [-1, 1]) {
+      const off = s * (R + 2.5);
+      rb.pieces.push(city.addDynamic({ type: "spike_strip", x: axis === "z" ? x + off : x, z: axis === "z" ? z - rb.dir * 2 : z + off, rot: rot + Math.PI / 2, rb, spikes: true }));
+    }
+    // two parked units across the gaps, lights going
+    const pool = this.rosterFor(stars, false).filter(([t]) => UNITS[t].role === "car" && POLICE_LIGHTS.has(t));
+    for (const s of [-1, 1]) {
+      const t = this.pick(pool.length ? pool : [["cruiser", 1]]);
+      const off = s * 2.6;
+      const u = this.spawn(t, { x: axis === "z" ? x + off : x - rb.dir * 1.5, z: axis === "z" ? z - rb.dir * 1.5 : z + off, yaw: (axis === "z" ? 0 : Math.PI / 2) + s * 0.25 }, { parked: true, mode: "block" });
+      if (u) rb.units.push(u);
+    }
+    this.roadblocks.push(rb);
+    this.g.say && this.g.say("ROADBLOCK AHEAD", "warn");
+    return true;
+  }
+
+  // ── jets and artillery ────────────────────────────────────────────────────
+  jetRun(p) {
+    if (!this.need("jet")) return;
+    const sp = Math.hypot(p.vx, p.vz);
+    const dir = sp > 5 ? Math.atan2(p.vx, p.vz) : this.r() * 6.28;
+    const u = this.spawn("jet", { x: p.x - Math.sin(dir) * 700, z: p.z - Math.cos(dir) * 700, yaw: dir });
+    if (!u) return;
+    u.y = 46; u.run = { dir, dropped: 0 };
+    const v = UNITS.jet.speed;
+    u.vx = Math.sin(dir) * v; u.vz = Math.cos(dir) * v;
+    this.g.say && this.g.say("STRIKE FIGHTER INBOUND", "warn");
+  }
+  /* Something lands at (x, z) after `delay` seconds; warning ring first. */
+  shell(x, z, delay, radius, damage, from) {
+    const mk = this.g.fx.marker(x, z, radius, delay);
+    this.shots.push({ kind: "shell", x, z, t: delay, radius, damage, mk, from });
+  }
+  bullet(u, tx, ty, tz, dmg, spread, color) {
+    const dx = tx - u.x, dz = tz - u.z, dy = ty - (u.y + 1.5), d = Math.hypot(dx, dy, dz) || 1;
+    const sp = 260;
+    this.shots.push({ kind: "bullet", x: u.x, y: u.y + 1.5, z: u.z, vx: dx / d * sp + (this.r() - 0.5) * spread, vy: dy / d * sp, vz: dz / d * sp + (this.r() - 0.5) * spread, t: 0.8, dmg, color });
+  }
+  cannon(u, tx, tz, dmg, radius) {
+    const ox = u.x + Math.sin(u.aim || u.yaw) * 3, oz = u.z + Math.cos(u.aim || u.yaw) * 3;
+    const dx = tx - ox, dz = tz - oz, d = Math.hypot(dx, dz) || 1, sp = 120;
+    this.shots.push({ kind: "cannon", x: ox, y: (u.y || 0) + 2.2, z: oz, vx: dx / d * sp, vy: 0, vz: dz / d * sp, t: d / sp + 0.1, dmg, radius, tx, tz });
+    this.g.fx.muzzle(ox, (u.y || 0) + 2.2, oz);
+    this.g.audio && this.g.audio.cannon(ox, oz);
+  }
+
+  // ── the frame ─────────────────────────────────────────────────────────────
+  update(dt, cdt, p, stars) {
+    this.record(p, dt);
+    this.director(cdt, stars, p);
+    const city = this.g.city;
+    for (const u of this.units) {
+      if (u.gone) continue;
+      u.age += cdt;
+      const dx = u.x - p.x, dz = u.z - p.z, dist = Math.hypot(dx, dz);
+      u.dist = dist;
+      if (dist > 360 && u.role !== "jet" && u.role !== "gunship" && !u.wreck) { this.despawn(u); continue; }
+      if (u.wreck) { this.wreckStep(u, cdt); continue; }
+      switch (u.role) {
+        case "heli": this.heliStep(u, cdt, p); break;
+        case "drone": this.droneStep(u, cdt, p); break;
+        case "jet": this.jetStep(u, cdt, p); break;
+        case "gunship": this.gunshipStep(u, cdt, p); break;
+        default: this.groundStep(u, cdt, p, city);
+      }
+      if (!u.wreck && u.hp <= 0) this.takedown(u);
+    }
+    this.units = this.units.filter(u => !u.gone);
+    this.separate();
+    this.shotsStep(dt, cdt, p);
+    this.roadblockStep(cdt, p);
+  }
+
+  // ── ground brain ──────────────────────────────────────────────────────────
+  target(u, p) {
+    if (u.mode === "intercept") {
+      // aim for where the player will be, along the road they are on
+      const sp = Math.hypot(p.vx, p.vz), d = u.dist;
+      const tAhead = clamp(d / Math.max(20, u.def.speed), 1.5, 5.5);
+      const tx = p.x + p.vx * tAhead, tz = p.z + p.vz * tAhead;
+      if (d < 45 || sp < 8) u.mode = "chase";
+      return { x: tx, z: tz };
+    }
+    return this.perceived(u.def.react) || { x: p.x, z: p.z };
+  }
+
+  groundStep(u, dt, p, city) {
+    if (u.parked) { this.parkedStep(u, dt, p); return; }
+    const def = u.def;
+    if (u.role === "chrono") {
+      u.warpT -= dt;
+      if (u.warpT <= 0 && u.dist > 30) { this.chronoWarp(u, p); u.warpT = 7 + this.r() * 5; }
+    }
+    // artillery keeps its distance
+    let keepBack = 0;
+    if (u.role === "artillery") keepBack = 95;
+
+    const T = this.target(u, p);
+    const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
+    let aimX, aimZ;
+    const sameZ = city.onRoadZ(u.x) && city.onRoadZ(T.x) && Math.abs(city.roadLine(u.x) - city.roadLine(T.x)) < 1;
+    const sameX = city.onRoadX(u.z) && city.onRoadX(T.z) && Math.abs(city.roadLine(u.z) - city.roadLine(T.z)) < 1;
+    const dT = Math.hypot(T.x - u.x, T.z - u.z);
+    let turnAhead = false, wpDist = 99;
+    if (dT < 24 || sameZ || sameX || u.hover && dT < 60) { aimX = T.x; aimZ = T.z; u.wp = null; }
+    else {
+      // plan: next junction, then which way out of it
+      const inX = city.onRoadX(u.z), inZ = city.onRoadZ(u.x);
+      if (!u.wp || Math.hypot(u.wp.x - u.x, u.wp.z - u.z) < 9) {
+        const ix = city.roadLine(u.x), iz = city.roadLine(u.z);
+        if (inX && inZ) {
+          // at a junction: leave along the axis that closes the bigger gap
+          const ex = T.x - ix, ez = T.z - iz;
+          const curAlongZ = Math.abs(fz) > Math.abs(fx);
+          let goZ = Math.abs(ez) > Math.abs(ex);
+          if (Math.abs(Math.abs(ez) - Math.abs(ex)) < 25) goZ = curAlongZ;   // hysteresis
+          u.wp = goZ ? { x: ix, z: iz + Math.sign(ez || fz) * P } : { x: ix + Math.sign(ex || fx) * P, z: iz };
+        } else if (inZ) {
+          const behind = (T.z - u.z) * fz < 0 && Math.abs(T.z - u.z) > 45;
+          const dirZ = behind ? -Math.sign(fz || 1) : Math.sign(fz || 1);
+          u.wp = { x: city.roadLine(u.x), z: (Math.floor(u.z / P) + (dirZ > 0 ? 1 : 0)) * P };
+          if ((u.wp.z - u.z) * dirZ < 2) u.wp.z += dirZ * P;
+        } else if (inX) {
+          const behind = (T.x - u.x) * fx < 0 && Math.abs(T.x - u.x) > 45;
+          const dirX = behind ? -Math.sign(fx || 1) : Math.sign(fx || 1);
+          u.wp = { x: (Math.floor(u.x / P) + (dirX > 0 ? 1 : 0)) * P, z: city.roadLine(u.z) };
+          if ((u.wp.x - u.x) * dirX < 2) u.wp.x += dirX * P;
+        } else {
+          // off the road (pushed into a plaza): head for the nearest junction
+          u.wp = { x: city.roadLine(u.x), z: city.roadLine(u.z) };
+        }
+      }
+      aimX = u.wp.x; aimZ = u.wp.z;
+      wpDist = Math.hypot(aimX - u.x, aimZ - u.z);
+      // will we have to turn there?
+      const ex = T.x - aimX, ez = T.z - aimZ;
+      const outZ = Math.abs(ez) > Math.abs(ex);
+      const nowZ = Math.abs(fz) > Math.abs(fx);
+      turnAhead = outZ !== nowZ;
+    }
+    // steer
+    const want = Math.atan2(aimX - u.x, aimZ - u.z);
+    const err = wrapAngle(want - u.yaw);
+    u.steer = damp(u.steer, clamp(err * 2.4, -1, 1), 8, dt);
+    const sp = Math.hypot(u.vx, u.vz);
+    let vf = u.vx * fx + u.vz * fz, vs = u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw);
+    // speed plan
+    const top = def.speed;
+    let targetV = top;
+    if (turnAhead) { const turnV = 17, brakeD = Math.max(0, (vf * vf - turnV * turnV) / (2 * 18)) + 6; if (wpDist < brakeD) targetV = turnV; }
+    if (Math.abs(err) > 1.2) targetV = Math.min(targetV, 12);
+    if (keepBack && u.dist < keepBack) targetV = u.dist < keepBack * 0.7 ? -6 : 4;
+    // a unit that has fallen well behind pushes harder to close the gap
+    if (u.dist > 80 && !keepBack) targetV *= 1.22;
+    // ram the player when close behind
+    if (u.dist < 30 && Math.abs(err) < 0.4) targetV = top * 1.05;
+    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * dt);
+    else vf = Math.max(targetV, vf - 22 * dt);
+    // yaw and grip, like the player's car but simpler
+    const yawMax = lerp(2.2, 1.15, smooth(10, 50, sp)) * smooth(0, 6, sp);
+    u.yawRate = damp(u.yawRate, u.steer * yawMax * Math.sign(vf || 1), 7, dt);
+    u.yaw = wrapAngle(u.yaw + u.yawRate * dt);
+    vs *= Math.exp(-(def.grip || 7) * dt);
+    const nfx = Math.sin(u.yaw), nfz = Math.cos(u.yaw);
+    u.vx = nfx * vf + Math.cos(u.yaw) * vs; u.vz = nfz * vf - Math.sin(u.yaw) * vs;
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    // ground
+    if (u.hover) { u.y = 0.55 + Math.sin(u.age * 2.3 + u.id) * 0.12; }
+    else {
+      const g = city.groundAt(u.x, u.z);
+      if (u.y > g + 0.05) { u.vy -= 22 * dt; u.y += u.vy * dt; if (u.y < g) { u.y = g; u.vy = 0; } }
+      else { const prev = u.y; u.y = g; u.vy = (g - prev) / dt * 0.5; }
+    }
+    // walls
+    city.walls(u.x, u.z, u.len * 0.6 + 1, _walls);
+    for (const off of [u.len * 0.32, -u.len * 0.32]) {
+      const cx = u.x + nfx * off, cz = u.z + nfz * off;
+      for (const b of _walls) {
+        const px = clamp(cx, b.x0, b.x1), pz = clamp(cz, b.z0, b.z1);
+        const ddx = cx - px, ddz = cz - pz, d = Math.hypot(ddx, ddz);
+        if (d >= u.rad || d < 1e-6) continue;
+        const nx = ddx / d, nz = ddz / d, pen = u.rad - d;
+        u.x += nx * pen; u.z += nz * pen;
+        const vn = u.vx * nx + u.vz * nz;
+        if (vn < 0) {
+          u.vx -= nx * vn * 1.3; u.vz -= nz * vn * 1.3;
+          if (-vn > 14) { u.hp -= (-vn - 14) * 1.6 / Math.sqrt(def.mass || 1); this.g.fx.spark(cx, 0.6, cz, 6); }
+        }
+      }
+    }
+    // guns
+    if (u.role === "gun" || (u.role === "hover" && def.cannon)) this.gunnery(u, dt, p);
+    if (u.role === "artillery") this.artillery(u, dt, p);
+    this.pose(u, dt, vf);
+  }
+
+  parkedStep(u, dt, p) {
+    u.vx *= Math.exp(-3 * dt); u.vz *= Math.exp(-3 * dt);
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    // once the player is past, the block peels off and gives chase
+    if (u.dist > 40 && u.age > 6 && u.rbPassed) { u.parked = false; u.mode = "chase"; }
+    this.pose(u, dt, 0);
+  }
+
+  gunnery(u, dt, p) {
+    const aim = Math.atan2(p.x - u.x, p.z - u.z);
+    u.aim = u.aim === undefined ? u.yaw : u.aim + clamp(wrapAngle(aim - u.aim), -1.6 * dt, 1.6 * dt);
+    if (u.h.turret) u.h.turret.rotation.y = wrapAngle(u.aim - u.yaw);
+    u.fireT -= dt;
+    const def = u.def;
+    if (u.dist > 85 || u.fireT > 0) return;
+    if (Math.abs(wrapAngle(aim - u.aim)) > 0.15) return;
+    if (def.main) {
+      // big gun: lead the target a little, splash on impact
+      const lead = u.dist / 120;
+      this.cannon(u, p.x + p.vx * lead * 0.8, p.z + p.vz * lead * 0.8, 34, 6);
+      u.fireT = 4.5 + this.r() * 1.5;
+    } else if (def.cannon) {
+      for (let k = 0; k < 3; k++) setTimeout(() => !u.gone && this.cannon(u, p.x + p.vx * 0.35 + (this.r() - 0.5) * 4, p.z + p.vz * 0.35 + (this.r() - 0.5) * 4, 9, 3.5), k * 180);
+      u.fireT = 3.2;
+    } else {
+      // machine gun burst
+      for (let k = 0; k < 6; k++) setTimeout(() => !u.gone && this.bullet(u, p.x + p.vx * 0.1, 0.8, p.z + p.vz * 0.1, 1.8, 18, [1, 0.8, 0.4]), k * 70);
+      u.fireT = 1.6 + this.r();
+    }
+  }
+
+  artillery(u, dt, p) {
+    u.fireT -= dt;
+    if (u.fireT > 0 || u.dist > 260) return;
+    if (u.h.barrel) u.h.barrel.rotation.x = -0.6;
+    if (u.type === "mlrs") {
+      // a salvo walked along where the player is heading
+      for (let k = 0; k < 6; k++) {
+        const t = 2.2 + k * 0.35;
+        this.shell(p.x + p.vx * t + (this.r() - 0.5) * 8, p.z + p.vz * t + (this.r() - 0.5) * 8, t, 5.5, 22, u);
+      }
+      u.fireT = 9 + this.r() * 3;
+    } else {
+      const t = 2.6;
+      this.shell(p.x + p.vx * t, p.z + p.vz * t, t, 8, 38, u);
+      u.fireT = 6 + this.r() * 2;
+    }
+    this.g.fx.muzzle(u.x, 3, u.z);
+    this.g.audio && this.g.audio.cannon(u.x, u.z, true);
+  }
+
+  chronoWarp(u, p) {
+    // the hunter steps through time to where you are about to be
+    const path = [{ x: u.x, y: u.y, z: u.z, yaw: u.yaw }];
+    const tx = p.x + p.vx * 1.8, tz = p.z + p.vz * 1.8;
+    const city = this.g.city;
+    if (city.walls(tx, tz, 2).length) return;
+    for (let k = 1; k <= 8; k++) path.push({ x: lerp(u.x, tx, k / 8), y: u.y, z: lerp(u.z, tz, k / 8), yaw: u.yaw });
+    u.x = tx; u.z = tz; u.yaw = Math.atan2(p.x - tx, p.z - tz) + Math.PI;
+    const sp = Math.hypot(p.vx, p.vz); u.vx = Math.sin(u.yaw) * sp * 0.5; u.vz = Math.cos(u.yaw) * sp * 0.5;
+    this.g.fx.mirage(path, true);
+    this.g.fx.shockwave(tx, u.y, tz, true);
+    this.g.audio && this.g.audio.timeStop(true, 0.6);
+    this.g.say && this.g.say("CHRONO HUNTER", "warn");
+  }
+
+  // ── air brains ────────────────────────────────────────────────────────────
+  heliStep(u, dt, p) {
+    const T = this.perceived(0.4) || p;
+    const behind = Math.atan2(p.vx, p.vz);
+    const tx = T.x - Math.sin(behind) * 18, tz = T.z - Math.cos(behind) * 18, ty = u.type === "heavyheli" ? 30 : 24;
+    const k = u.def.accel;
+    u.vx += clamp((tx - u.x) * 0.8 - u.vx, -k, k) * dt * 1.5;
+    u.vz += clamp((tz - u.z) * 0.8 - u.vz, -k, k) * dt * 1.5;
+    const sp = Math.hypot(u.vx, u.vz), max = u.def.speed;
+    if (sp > max) { u.vx *= max / sp; u.vz *= max / sp; }
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    u.y = damp(u.y, ty, 1.2, dt);
+    const face = Math.atan2(p.x - u.x, p.z - u.z);
+    u.yaw = u.yaw + wrapAngle(face - u.yaw) * Math.min(1, dt * 1.5);
+    // nose dips into the direction of travel
+    u.obj.rotation.set(0, 0, 0);
+    u.tilt = { x: clamp((u.vx * Math.sin(u.yaw) + u.vz * Math.cos(u.yaw)) * 0.012, -0.3, 0.3), z: clamp(-(u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw)) * 0.01, -0.3, 0.3) };
+    // searchlight on the player
+    u.spot = { x: damp(u.spot ? u.spot.x : p.x, p.x, 3, dt), z: damp(u.spot ? u.spot.z : p.z, p.z, 3, dt) };
+    if (u.def.guns || u.def.rockets) {
+      u.fireT -= dt;
+      if (u.fireT <= 0 && u.dist < 90) {
+        if (u.def.rockets) { for (let k = 0; k < 2; k++) this.shell(p.x + p.vx * 1.2 + (this.r() - 0.5) * 6, p.z + p.vz * 1.2 + (this.r() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u); u.fireT = 4; }
+        else { for (let k = 0; k < 8; k++) setTimeout(() => !u.gone && this.bullet(u, p.x, 0.8, p.z, 1.5, 22, [1, 0.6, 0.3]), k * 60); u.fireT = 2.4; }
+      }
+    }
+    this.pose(u, dt, sp);
+  }
+  droneStep(u, dt, p) {
+    const tx = p.x - Math.sin(p.yaw) * 4, tz = p.z - Math.cos(p.yaw) * 4;
+    const k = u.def.accel;
+    u.vx += clamp((tx - u.x) * 2 - u.vx, -k, k) * dt * 2;
+    u.vz += clamp((tz - u.z) * 2 - u.vz, -k, k) * dt * 2;
+    const sp = Math.hypot(u.vx, u.vz), max = u.def.speed;
+    if (sp > max) { u.vx *= max / sp; u.vz *= max / sp; }
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    u.y = damp(u.y, 4.5 + Math.sin(u.age * 3) * 0.4, 2, dt);
+    u.yaw = Math.atan2(u.vx, u.vz);
+    u.tilt = { x: clamp(sp * 0.01, 0, 0.35), z: 0 };
+    u.fireT -= dt;
+    if (u.dist < 7 && u.fireT <= 0) {
+      u.fireT = 2.2;
+      this.g.damage(4, "zap");
+      const pts = []; for (let i = 0; i <= 6; i++) { const t = i / 6; pts.push({ x: lerp(u.x, p.x, t) + (Math.random() - 0.5) * 0.6, y: lerp(u.y, p.y + 0.8, t) + (Math.random() - 0.5) * 0.4, z: lerp(u.z, p.z, t) + (Math.random() - 0.5) * 0.6 }); }
+      this.g.fx.rib.add(pts, 0.12, 1.5, 2.5, 5, 1, 0.12);
+      this.g.audio && this.g.audio.zap();
+    }
+    this.pose(u, dt, sp);
+  }
+  jetStep(u, dt, p) {
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    u.tilt = { x: 0, z: Math.sin(u.age * 0.8) * 0.15 };
+    // drop along the player's line once overhead
+    const along = (p.x - u.x) * Math.sin(u.run.dir) + (p.z - u.z) * Math.cos(u.run.dir);
+    if (along < 120 && u.run.dropped < 7) {
+      if (!u.run.next || u.age > u.run.next) {
+        const k = u.run.dropped++;
+        const tx = p.x + p.vx * 1.6 + Math.sin(u.run.dir) * (k - 3) * 9, tz = p.z + p.vz * 1.6 + Math.cos(u.run.dir) * (k - 3) * 9;
+        this.shell(tx, tz, 1.4 + k * 0.08, 6, 26, u);
+        u.run.next = u.age + 0.09;
+      }
+    }
+    if (u.age > 14) this.despawn(u);
+    this.pose(u, dt, 140);
+  }
+  gunshipStep(u, dt, p) {
+    u.orbit = (u.orbit || 0) + dt * 0.22;
+    u.x = p.x + Math.cos(u.orbit) * 140; u.z = p.z + Math.sin(u.orbit) * 140; u.y = 95;
+    u.yaw = u.orbit + Math.PI;
+    u.tilt = { x: 0, z: -0.35 };
+    u.fireT -= dt;
+    if (u.fireT <= 0) { this.shell(p.x + p.vx * 2.6, p.z + p.vz * 2.6, 2.6, 7, 30, u); u.fireT = lerp(4.5, 2.6, clamp((this.g.stars - 42) / 18, 0, 1)); }
+    if (u.age > 45) this.despawn(u), (this.gunshipT = 25);
+    this.pose(u, dt, 45);
+  }
+
+  // ── shared ────────────────────────────────────────────────────────────────
+  pose(u, dt, vf) {
+    const o = u.obj;
+    o.position.set(u.x, u.y, u.z);
+    o.rotation.set(u.tilt ? u.tilt.x : 0, u.yaw, u.tilt ? u.tilt.z : 0);
+    u.spin = (u.spin || 0) + (vf / ((u.def.wheelR) || 0.4)) * dt;
+    for (const w of u.h.wheels) { w.quaternion.copy(w.userData.base); w.rotateX(u.spin); }
+    for (const r of u.h.rotors) {
+      if (r.name === "rotor_tail") r.rotation.x += dt * 60;
+      else if (/^rotor_[LR]/.test(r.name)) r.rotation.z += dt * 40;
+      else r.rotation.y += dt * (u.role === "drone" ? 70 : 32);
+    }
+  }
+
+  takedown(u) {
+    u.wreck = 9;
+    u.hp = 0;
+    this.g.fx.explosion(u.x, u.y, u.z, AIR_ROLES.has(u.role) ? 1.4 : 1.1);
+    this.g.audio && this.g.audio.explode(u.x, u.z, 1.2);
+    u.mat.userData.dead = true;
+    this.g.onTakedown && this.g.onTakedown(u);
+    // air units fall
+    if (AIR_ROLES.has(u.role)) u.vy = -2;
+  }
+  wreckStep(u, dt) {
+    u.wreck -= dt;
+    u.vx *= Math.exp(-1.8 * dt); u.vz *= Math.exp(-1.8 * dt);
+    if (u.y > 0) { u.vy -= 18 * dt; u.y = Math.max(0, u.y + u.vy * dt); if (u.y === 0 && AIR_ROLES.has(u.role)) { this.g.fx.explosion(u.x, 0, u.z, 1.2); u.vy = 0; } }
+    u.x += u.vx * dt; u.z += u.vz * dt;
+    if (Math.random() < 0.3) this.g.fx.smokePuff(u.x, u.y + 1.2, u.z, 1, { c: 0.08, a: 0.5, s0: 1, s1: 4.5, life: 2.4, vy: 2.6 });
+    if (Math.random() < 0.15) this.g.fx.glow.add({ x: u.x + (Math.random() - 0.5), y: u.y + 1, z: u.z + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.5, s0: 0.9, s1: 0.2, r: 4, g: 1.6, b: 0.4, a: 1, shape: 0 });
+    u.obj.position.set(u.x, u.y, u.z);
+    u.obj.rotation.z = damp(u.obj.rotation.z, 0.12, 2, dt);
+    if (u.wreck <= 0) this.despawn(u);
+  }
+
+  /* Keep units from stacking into one another. */
+  separate() {
+    const U = this.units;
+    for (let a = 0; a < U.length; a++) {
+      const A = U[a]; if (A.gone || AIR_ROLES.has(A.role)) continue;
+      for (let b = a + 1; b < U.length; b++) {
+        const B = U[b]; if (B.gone || AIR_ROLES.has(B.role)) continue;
+        const dx = B.x - A.x, dz = B.z - A.z, d = Math.hypot(dx, dz), m = A.rad + B.rad;
+        if (d >= m || d < 1e-4) continue;
+        const nx = dx / d, nz = dz / d, pen = (m - d) * 0.5;
+        const ma = A.parked ? 1e6 : (A.def.mass || 1), mb = B.parked ? 1e6 : (B.def.mass || 1);
+        const wa = mb / (ma + mb), wb = ma / (ma + mb);
+        A.x -= nx * pen * 2 * wa; A.z -= nz * pen * 2 * wa;
+        B.x += nx * pen * 2 * wb; B.z += nz * pen * 2 * wb;
+        const rv = (B.vx - A.vx) * nx + (B.vz - A.vz) * nz;
+        if (rv < 0) {
+          A.vx += nx * rv * wa; A.vz += nz * rv * wa; B.vx -= nx * rv * wb; B.vz -= nz * rv * wb;
+          if (-rv > 16) { A.hp -= (-rv - 16) * 1.2; B.hp -= (-rv - 16) * 1.2; }
+        }
+      }
+    }
+  }
+
+  shotsStep(dt, cdt, p) {
+    const fx = this.g.fx;
+    this.shots = this.shots.filter(s => {
+      if (s.kind === "shell") {
+        s.t -= cdt;
+        if (s.t > 0) {
+          // a streak falling in for the last half second
+          if (s.t < 0.5) fx.rib.add([{ x: s.x, y: 2 + s.t * 120, z: s.z }, { x: s.x, y: s.t * 120, z: s.z }], 0.22, 3, 1.6, 0.6, 1);
+          return true;
+        }
+        fx.explosion(s.x, 0, s.z, s.radius / 6);
+        this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 6);
+        this.blast(s.x, s.z, s.radius, s.damage, p);
+        return false;
+      }
+      if (s.kind === "cannon") {
+        s.t -= cdt;
+        const ox = s.x, oy = s.y, oz = s.z;
+        s.x += s.vx * cdt; s.z += s.vz * cdt;
+        fx.rib.add([{ x: ox, y: oy, z: oz }, { x: s.x, y: s.y, z: s.z }], 0.3, 3, 2, 0.8, 1);
+        if (s.t <= 0 || this.g.city.walls(s.x, s.z, 0.5).length) {
+          fx.explosion(s.x, 0.5, s.z, s.radius / 6);
+          this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 7);
+          this.blast(s.x, s.z, s.radius, s.dmg, p);
+          return false;
+        }
+        return true;
+      }
+      // bullets
+      s.t -= cdt;
+      const ox = s.x, oy = s.y, oz = s.z;
+      s.x += s.vx * cdt; s.y += s.vy * cdt; s.z += s.vz * cdt;
+      fx.tracer({ x: ox, y: oy, z: oz }, { x: s.x, y: s.y, z: s.z }, s.color);
+      const dx = s.x - p.x, dz = s.z - p.z;
+      if (dx * dx + dz * dz < 2.2 && s.y < p.y + 2) { this.g.damage(s.dmg, "bullet"); fx.spark(s.x, s.y, s.z, 4); return false; }
+      if (s.y < 0) { fx.spark(s.x, 0.05, s.z, 2); return false; }
+      return s.t > 0;
+    });
+  }
+  blast(x, z, r, dmg, p) {
+    const d = Math.hypot(p.x - x, p.z - z);
+    if (d < r && p.y < 6) { this.g.damage(dmg * (1 - d / r * 0.6), "blast"); this.g.knock(p.x - x, p.z - z, (1 - d / r) * 14); }
+    for (const u of this.units) if (!u.gone && !u.wreck && !AIR_ROLES.has(u.role)) {
+      const du = Math.hypot(u.x - x, u.z - z);
+      if (du < r) u.hp -= dmg * 1.6 * (1 - du / r);
+    }
+    this.g.city.propsNear(x, z, r, []).forEach(pr => this.g.smashProp(pr, (pr.x - x) * 2, 8, (pr.z - z) * 2));
+    this.g.shake(Math.max(0, 1 - d / 60) * 1.2);
+  }
+
+  roadblockStep(dt, p) {
+    for (const rb of this.roadblocks) {
+      rb.t -= dt;
+      // which side of the line is the player on, measured along the road
+      const along = rb.axis === "z" ? (p.z - rb.z) * rb.dir : (p.x - rb.x) * rb.dir;
+      const lateral = rb.axis === "z" ? Math.abs(p.x - rb.x) : Math.abs(p.z - rb.z);
+      if (rb.prev !== undefined && rb.prev < 0 && along >= 0 && lateral < CITY.BLOCK_EDGE + 2 && !rb.passed) {
+        rb.passed = true;
+        rb.units.forEach(u => u.rbPassed = true);
+        if (!rb.hit) this.g.onRoadblockEvaded && this.g.onRoadblockEvaded(rb);
+      }
+      rb.prev = along;
+      const far = Math.hypot(rb.x - p.x, rb.z - p.z) > 280;
+      if (rb.t <= 0 || far) rb.done = true;
+    }
+    const done = this.roadblocks.filter(r => r.done);
+    if (done.length) {
+      this.g.city.clearDynamic(d => d.rb && d.rb.done);
+      done.forEach(rb => rb.units.forEach(u => { if (u.parked) { u.parked = false; u.mode = "chase"; } }));
+      this.roadblocks = this.roadblocks.filter(r => !r.done);
+    }
+  }
+
+  /* Data the renderer and audio want each frame. */
+  lightsFor(p) {
+    const lit = this.units.filter(u => !u.gone && !u.wreck && u.lights && !AIR_ROLES.has(u.role) && u.dist < 120)
+      .sort((a, b) => a.dist - b.dist).slice(0, 8);
+    const spots = this.units.filter(u => !u.gone && !u.wreck && u.role === "heli" && u.spot).slice(0, 3)
+      .map(u => ({ x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.2 }));
+    return { lit, spots };
+  }
+
+  clear() {
+    for (const u of this.units) this.despawn(u);
+    this.units = [];
+    for (const s of this.shots) if (s.mk) s.mk.t = 0;
+    this.shots = [];
+    this.g.city.clearDynamic(d => !!d.rb);
+    this.roadblocks = [];
+  }
+}

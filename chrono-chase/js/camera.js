@@ -1,0 +1,78 @@
+/* Chase camera. Follows the direction of travel rather than the nose, so a
+   drift swings the car sideways into view. Springs everywhere, plus shake,
+   speed FOV, and a pull-in when walls get close. */
+
+import * as THREE from "three";
+import { clamp, lerp, damp, wrapAngle, smooth } from "./util.js";
+
+export class ChaseCam {
+  constructor(aspect) {
+    this.cam = new THREE.PerspectiveCamera(66, aspect, 0.1, 2000);
+    this.yaw = 0; this.pitchOff = 0; this.fov = 66; this.shakeAmt = 0;
+    this.pos = new THREE.Vector3(0, 4, -8);
+    this.look = new THREE.Vector3();
+    this.off = new THREE.Vector3(0, 3, -8); this.cy = 0; this.lag = new THREE.Vector3();
+    this.t = 0;
+    this.kick = 0;
+  }
+  /* After a warp: the camera starts where it was and sweeps to the new spot. */
+  teleport(dx, dy, dz) { this.lag.set(dx, dy, dz); }
+  shake(n) { this.shakeAmt = Math.min(1.6, this.shakeAmt + n); }
+  snap(s) { this.yaw = s.yaw; this.off.set(-Math.sin(s.yaw) * 7, 2.3, -Math.cos(s.yaw) * 7); this.cy = s.y; this.pos.set(s.x - Math.sin(s.yaw) * 8, s.y + 3, s.z - Math.cos(s.yaw) * 8); }
+
+  update(s, dt, ctx) {
+    this.t += dt;
+    const speed = Math.hypot(s.vx, s.vz);
+    const velYaw = Math.atan2(s.vx, s.vz);
+    const fwdSpeed = s.vx * Math.sin(s.yaw) + s.vz * Math.cos(s.yaw);
+    // follow travel direction when moving forward, the nose otherwise
+    let target = speed > 6 && fwdSpeed > 0 ? velYaw : s.yaw;
+    if (fwdSpeed < -2) target = wrapAngle(s.yaw);                 // reversing: stay behind the car
+    target = wrapAngle(target + s.drift * 0.0);
+    this.yaw = this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-(3.2 + speed * 0.04) * dt));
+
+    const boost = ctx.boost ? 1 : 0;
+    const dist = 6.6 + speed * 0.035 + boost * 0.8 + (s.onGround ? 0 : 1.2);
+    const height = 2.15 + speed * 0.012 + (s.onGround ? 0 : 0.9);
+    // the camera rides on an offset from the car, smoothed -- so it never
+    // falls behind at speed, but still swings and floats
+    const kh = 1 - Math.exp(-9 * dt), kv = 1 - Math.exp(-5 * dt);
+    this.off.x += (-Math.sin(this.yaw) * dist - this.off.x) * kh;
+    this.off.z += (-Math.cos(this.yaw) * dist - this.off.z) * kh;
+    this.off.y += (height - this.off.y) * kh;
+    this.cy += (s.y * 0.85 - this.cy) * kv;
+    const want = new THREE.Vector3(s.x + this.off.x, this.cy + this.off.y, s.z + this.off.z);
+    // a touch of lag under hard acceleration sells the speed
+    const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);
+    this.lastSpeed = speed;
+    this.accLag = damp(this.accLag || 0, clamp(acc * 0.06, -1.2, 1.5), 3, dt);
+    want.x -= Math.sin(this.yaw) * this.accLag; want.z -= Math.cos(this.yaw) * this.accLag;
+
+    // keep the camera out of buildings: walk it in toward the car until clear
+    if (ctx.city) {
+      for (let k = 0; k < 6; k++) {
+        const walls = ctx.city.walls(want.x, want.z, 0.6);
+        if (!walls.length || want.y > Math.max(...walls.map(b => b.h))) break;
+        want.lerp(new THREE.Vector3(s.x, s.y + height, s.z), 0.3);
+      }
+    }
+    this.lag.multiplyScalar(Math.exp(-9 * (ctx.realDt || dt)));
+    this.pos.copy(want).add(this.lag);
+
+    const lookAhead = 3.5 + speed * 0.06;
+    this.look.set(s.x + Math.sin(this.yaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(this.yaw) * lookAhead + this.lag.z);
+
+    this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 9 + (ctx.warpKick || 0) * 18, 4, dt);
+    this.cam.fov = this.fov;
+
+    this.shakeAmt = damp(this.shakeAmt, 0, 5, dt);
+    const sh = this.shakeAmt * this.shakeAmt + boost * 0.025 + smooth(45, 75, speed) * 0.02;
+    const n = (a, f) => Math.sin(this.t * f + a) * 0.6 + Math.sin(this.t * f * 2.31 + a * 2.0) * 0.4;
+    this.cam.position.set(this.pos.x + n(1, 31) * sh * 0.35, this.pos.y + n(2, 37) * sh * 0.3, this.pos.z + n(3, 29) * sh * 0.35);
+    this.cam.lookAt(this.look);
+    // lean into hard turns, a little
+    this.cam.rotateZ(clamp(-s.yawRate * speed * 0.0016, -0.05, 0.05));
+    this.cam.updateProjectionMatrix();
+    return this.cam;
+  }
+}

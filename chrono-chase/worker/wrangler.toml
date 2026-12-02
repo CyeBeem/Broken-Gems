@@ -1,0 +1,9 @@
+name = "chrono-chase-leaderboard"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chrono-chase-board"
+database_id = "ef295f7d-d529-4c86-8811-54e6256ae7b3"

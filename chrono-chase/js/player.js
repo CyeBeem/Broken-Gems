@@ -1,0 +1,195 @@
+/* The player's car.
+
+   Physics live in stepCar(state, controls, dt, city) -- a plain function
+   over a plain object -- so Time Warp can run the very same physics one
+   second into the future on a copy of the state.
+
+   Drifting is automatic: at speed, with enough steering, lateral grip
+   gives way and the tail comes round. Let the wheel straighten and grip
+   comes back progressively. Ice, but not quite. */
+
+import * as THREE from "three";
+import { CAR, CITY } from "./config.js";
+import { clamp, lerp, smooth, damp, wrapAngle, Spring } from "./util.js";
+
+export function newCarState(x = 0, z = 0, yaw = 0) {
+  return { x, y: 0, z, vx: 0, vy: 0, vz: 0, yaw, yawRate: 0, steer: 0, drift: 0, spool: 0,
+           onGround: true, air: 0, lastImpact: 0, wallHit: 0, launched: 0 };
+}
+export function copyCar(s) { return Object.assign({}, s); }
+
+const _walls = [];
+/* One physics step. `c` is { steer, throttle, brake, boost, rocket }.
+   Returns impact speed of any wall hit this step (for damage and sound). */
+export function stepCar(s, c, dt, city) {
+  const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
+  const lx = Math.cos(s.yaw), lz = -Math.sin(s.yaw);         // left
+  let vf = s.vx * fx + s.vz * fz;
+  let vs = s.vx * lx + s.vz * lz;
+  const speed = Math.abs(vf);
+  const maxV = CAR.maxSpeed * (c.boost ? CAR.boostSpeedMul : 1);
+
+  // steering eases in, and snaps back a little quicker
+  const sr = Math.abs(c.steer) > Math.abs(s.steer) ? 7 : 10;
+  s.steer += (c.steer - s.steer) * Math.min(1, sr * dt);
+
+  if (s.onGround) {
+    // ── drive ──
+    let a = 0;
+    if (c.throttle > 0) {
+      if (vf < -0.5) a = CAR.brake;
+      else a = CAR.accel * (c.boost ? 1.7 : 1) * c.throttle * Math.max(0, 1 - Math.pow(Math.max(0, vf) / maxV, 2.2)) + (vf < 12 ? 4 : 0);
+    }
+    if (c.brake > 0) {
+      if (vf > 0.5) a -= CAR.brake * c.brake;
+      else if (vf > -CAR.reverseMax) a -= CAR.accel * 0.6 * c.brake;
+    }
+    if (!c.throttle && !c.brake) a -= Math.sign(vf) * Math.min(Math.abs(vf) / dt, 1.4 + speed * 0.025);
+    vf += a * dt;
+    if (vf > maxV) vf = damp(vf, maxV, 1.3, dt);
+
+    // ── drift ──
+    const want = vf > 0 ? smooth(CAR.driftOnSpeed[0], CAR.driftOnSpeed[1], vf) * smooth(CAR.driftOnSteer[0], CAR.driftOnSteer[1], Math.abs(s.steer)) : 0;
+    s.drift = damp(s.drift, want, want > s.drift ? 5 : 2.2, dt);
+
+    // ── yaw ──
+    const yawMax = lerp(CAR.yawRateLow, CAR.yawRateHigh, smooth(10, 50, speed)) * smooth(0, 7, speed);
+    const target = s.steer * yawMax * Math.sign(vf || 1) * (1 + s.drift * 0.5);
+    s.yawRate = damp(s.yawRate, target, 9, dt);
+
+    // ── lateral grip ──
+    const grip = lerp(CAR.gripRoad, CAR.gripDrift, s.drift);
+    vs *= Math.exp(-grip * dt);
+    vf *= Math.exp(-0.1 * s.drift * dt);                       // a drift scrubs a little speed
+  } else {
+    // in the air: turn the nose, keep the momentum
+    s.yawRate = damp(s.yawRate, s.steer * 1.7, 4, dt);
+    s.drift = damp(s.drift, 0, 1, dt);
+    vf *= Math.exp(-0.05 * dt);
+  }
+  s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
+
+  // velocity stays in world space, so turning the nose leaves the motion behind -- that is the slide
+  s.vx = fx * vf + lx * vs;
+  s.vz = fz * vf + lz * vs;
+  if (!s.onGround) {
+    // a little steering authority over the motion itself, airborne
+    const nfx = Math.sin(s.yaw), nfz = Math.cos(s.yaw);
+    const h = Math.hypot(s.vx, s.vz), cur = Math.atan2(s.vx, s.vz);
+    const want = Math.atan2(nfx, nfz), d = wrapAngle(want - cur);
+    const turn = clamp(d, -0.7 * dt, 0.7 * dt);
+    s.vx = Math.sin(cur + turn) * h; s.vz = Math.cos(cur + turn) * h;
+  }
+
+  // ── rocket ──
+  s.spool = damp(s.spool, c.rocket ? 1 : 0, c.rocket ? 1 / CAR.rocketSpool : 8, dt);
+  const thrust = CAR.rocketThrust * s.spool;
+
+  s.x += s.vx * dt; s.z += s.vz * dt;
+
+  // ── ground and ramps ──
+  const nfx = Math.sin(s.yaw), nfz = Math.cos(s.yaw);
+  const g = city.groundAt(s.x, s.z);
+  const hF = city.groundAt(s.x + nfx * 1.3, s.z + nfz * 1.3), hR = city.groundAt(s.x - nfx * 1.3, s.z - nfz * 1.3);
+  const vfNow = s.vx * nfx + s.vz * nfz;
+  s.launched = 0;
+  if (s.onGround) {
+    const slope = (hF - hR) / 2.6;
+    const vSurf = vfNow * slope;
+    if (thrust > CAR.gravity) { s.onGround = false; s.vy = Math.max(s.vy, 0.5); }
+    else if (s.vy > vSurf + 1.2 && s.y > g - 0.05) { s.onGround = false; s.launched = 1; }   // off the lip
+    else { s.vy = vSurf; s.y = g; }
+  }
+  if (!s.onGround) {
+    s.vy += (thrust - CAR.gravity) * dt;
+    s.y += s.vy * dt;
+    s.air += dt;
+    if (s.y <= g) {
+      s.lastImpact = Math.max(0, -s.vy);
+      s.y = g; s.vy = 0; s.onGround = true; s.air = 0;
+    }
+  }
+
+  // ── walls ──
+  let hit = 0;
+  city.walls(s.x, s.z, 3.2, _walls);
+  if (_walls.length) {
+    for (const off of [1.35, 0, -1.35]) {
+      const cx = s.x + nfx * off, cz = s.z + nfz * off, r = CAR.radius;
+      for (const b of _walls) {
+        if (s.y > b.h) continue;
+        const px = clamp(cx, b.x0, b.x1), pz = clamp(cz, b.z0, b.z1);
+        let dx = cx - px, dz = cz - pz, d = Math.hypot(dx, dz);
+        let nx, nz, pen;
+        if (d < 1e-6) {
+          // centre ended up inside: push out the nearest face
+          const e = [cx - b.x0, b.x1 - cx, cz - b.z0, b.z1 - cz], m = Math.min(...e), k = e.indexOf(m);
+          nx = k === 0 ? -1 : k === 1 ? 1 : 0; nz = k === 2 ? -1 : k === 3 ? 1 : 0; pen = m + r;
+        } else { if (d >= r) continue; nx = dx / d; nz = dz / d; pen = r - d; }
+        s.x += nx * pen; s.z += nz * pen;
+        const vn = s.vx * nx + s.vz * nz;
+        if (vn < 0) {
+          s.vx -= nx * vn * 1.18; s.vz -= nz * vn * 1.18;
+          s.vx *= 0.94; s.vz *= 0.94;
+          hit = Math.max(hit, -vn);
+          // a glancing nose hit turns the car along the wall
+          s.yawRate += clamp((nfx * nz - nfz * nx) * -vn * 0.05 * Math.sign(off || 1), -1.5, 1.5);
+        }
+      }
+    }
+  }
+  s.wallHit = hit;
+  return hit;
+}
+
+/* Run the physics forward with the controls held. Records the path. */
+export function predict(state, controls, seconds, city, path) {
+  const s = copyCar(state), dt = 1 / 60, n = Math.round(seconds * 60);
+  for (let k = 0; k < n; k++) {
+    stepCar(s, controls, dt, city);
+    if (path && k % 4 === 0) path.push({ x: s.x, y: s.y, z: s.z, yaw: s.yaw });
+  }
+  return s;
+}
+
+/* Visual side: the model, its suspension, wheels and pop-up lights. */
+export class PlayerView {
+  constructor(h) {
+    this.h = h;
+    this.group = new THREE.Group();
+    this.group.add(h.root);
+    this.pitch = new Spring(0, 2.2); this.roll = new Spring(0, 2.0); this.heave = new Spring(0, 2.6);
+    this.spin = 0; this.popup = 0;
+    this.lastVf = 0; this.lastVs = 0;
+    this.rocketOn = 0;
+  }
+  sync(s, dt, extra = {}) {
+    const g = this.group;
+    g.position.set(s.x, s.y, s.z);
+    const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw), lx = Math.cos(s.yaw), lz = -Math.sin(s.yaw);
+    const vf = s.vx * fx + s.vz * fz, vs = s.vx * lx + s.vz * lz;
+    const af = (vf - this.lastVf) / Math.max(dt, 1e-3), as = s.yawRate * vf;   // longitudinal and lateral g
+    this.lastVf = vf;
+    // body motion relative to the wheels: dive, squat, lean, landing squash
+    const targetPitch = s.onGround ? clamp(-af * 0.0028, -0.06, 0.05) : clamp(-s.vy * 0.012, -0.15, 0.2);
+    const targetRoll = s.onGround ? clamp(-as * 0.0016, -0.07, 0.07) : 0;
+    if (s.lastImpact > 0) { this.heave.vel -= s.lastImpact * 0.5; s.lastImpact = 0; }
+    const p = this.pitch.step(targetPitch, dt), r = this.roll.step(targetRoll, dt), hv = this.heave.step(0, dt);
+    g.rotation.set(0, s.yaw, 0);
+    if (this.h.body) {
+      this.h.body.rotation.set(p, 0, r);
+      this.h.body.position.y = hv * 0.06;
+    }
+    // airborne: the whole car pitches with the arc
+    g.rotation.x = s.onGround ? 0 : clamp(-s.vy * 0.02, -0.35, 0.35);
+    // wheels
+    this.spin += (vf / 0.31) * dt;
+    for (const w of this.h.wheels) w.rotation.x = this.spin;
+    for (const w of this.h.steer) w.rotation.y = s.steer * 0.42;
+    // pop-ups rise once the engine is running
+    this.popup = damp(this.popup, extra.lightsUp ? 1 : 0, 3.5, dt);
+    const ang = -Math.PI / 2 * smooth(0, 1, this.popup);
+    for (const pp of this.h.popups) pp.rotation.x = ang;
+    if (this.h.rocket) this.h.rocket.visible = s.spool > 0.02;
+  }
+}

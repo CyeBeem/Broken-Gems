@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Model preview</title>
+<style>html,body{margin:0;background:#101014;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"../lib/three.module.min.js"}}</script>
+</head>
+<body>
+<script type="module">
+/* Dev-only turntable: ?m=player,cruiser&views=3 renders each model from a few
+   angles into one grid and posts it to the dev server as a PNG. */
+import * as THREE from "three";
+import { GLTFLoader } from "../lib/jsm/loaders/GLTFLoader.js";
+
+const q = new URLSearchParams(location.search);
+const names = (q.get("m") || "player").split(",");
+const views = +(q.get("views") || 3);
+const cell = +(q.get("cell") || 360);
+const cols = +(q.get("cols") || 0);
+const grid = views === 1 && cols > 0;
+const W = grid ? cell * cols : cell * views, H = grid ? cell * Math.ceil(names.length / cols) : cell * names.length;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1c24);
+scene.add(new THREE.HemisphereLight(0xb8c8ff, 0x302030, 1.4));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(4, 6, 5); scene.add(key);
+const rim = new THREE.DirectionalLight(0xff60c0, 1.2); rim.position.set(-5, 3, -4); scene.add(rim);
+const pm = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+const g = new THREE.SphereGeometry(10, 16, 8);
+envScene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: 0x404858, side: THREE.BackSide })));
+for (const [c, p] of [[0xff3080, [5, 2, 3]], [0x30c8ff, [-5, 3, -2]], [0xffffff, [0, 8, 0]]]) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1.5), new THREE.MeshBasicMaterial({ color: c }));
+  m.position.set(...p); envScene.add(m);
+}
+scene.environment = pm.fromScene(envScene).texture;
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x24262e, roughness: 0.6 }));
+floor.rotation.x = -Math.PI / 2; scene.add(floor);
+
+const loader = new GLTFLoader();
+const cam = new THREE.PerspectiveCamera(32, 1, 0.05, 500);
+renderer.setScissorTest(true);
+const info = [];
+for (let r = 0; r < names.length; r++) {
+  const gltf = await loader.loadAsync("../models/" + names[r] + ".glb");
+  const obj = gltf.scene;
+  // open the pop-ups so they show in the preview
+  obj.traverse(o => { if (/^popup/.test(o.name)) o.rotation.x = -Math.PI / 2 * (+(q.get("pop") ?? 1)); });
+  scene.add(obj);
+  const bb = new THREE.Box3().setFromObject(obj), size = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const rad = Math.max(size.x, size.y, size.z);
+  info.push({ name: names[r], size: size.toArray().map(v => +v.toFixed(2)) });
+  for (let v = 0; v < views; v++) {
+    const angs = [[0.75, 0.32], [-2.3, 0.25], [1.57, 0.06], [0, 0.6], [3.14, 0.06]];
+    const [ya, pa] = angs[v % angs.length];
+    const d = rad * 1.75;
+    cam.position.set(c.x + Math.sin(ya) * d * Math.cos(pa), c.y + Math.sin(pa) * d + 0.2, c.z + Math.cos(ya) * d * Math.cos(pa));
+    cam.lookAt(c);
+    const cx = grid ? (r % cols) * cell : v * cell, cy = grid ? H - (Math.floor(r / cols) + 1) * cell : H - (r + 1) * cell;
+    renderer.setViewport(cx, cy, cell, cell);
+    renderer.setScissor(cx, cy, cell, cell);
+    renderer.render(scene, cam);
+  }
+  scene.remove(obj);
+}
+window.__info = info;
+await fetch("/__shot?n=" + (q.get("out") || "preview"), { method: "POST", body: renderer.domElement.toDataURL("image/png") });
+window.__done = true;
+</script>
+</body>
+</html>

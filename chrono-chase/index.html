@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chrono Chase — Broken Gems</title>
+<meta name="description" content="Night-time police chase through an endless neon city. Bend time to get away.">
+<link rel="preload" href="fonts/saira-condensed-latin-800-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/chakra-petch-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/game.css">
+<script type="importmap">{ "imports": { "three": "./lib/three.module.min.js" } }</script>
+</head>
+<body data-mode="boot">
+<canvas id="view"></canvas>
+
+<!-- ── HUD ─────────────────────────────────────────────────────────────── -->
+<div id="hudWrap">
+<div id="hud" class="hidden">
+  <div class="corner tl">
+    <div class="tag">MISSIONS</div>
+    <div id="missions"></div>
+  </div>
+
+  <div class="corner top">
+    <div id="wanted">
+      <div id="stars"></div>
+      <div class="w-line"><span id="wantedTxt">PURSUIT</span><i class="bar" id="heatBar"><b></b></i><span id="starN">1</span></div>
+      <i class="bar hidden" id="evadeBar"><b></b></i>
+    </div>
+  </div>
+
+  <div class="corner tr">
+    <div class="score-box">
+      <div id="score">0</div>
+      <div class="s-line"><span id="mult">x1.0</span><span id="clock">0:00</span><span id="dist">0.0 km</span></div>
+    </div>
+  </div>
+
+  <div class="corner bl">
+    <div class="speedo">
+      <div class="spd-row"><span id="spd">0</span><span class="unit">KM/H<em id="gear">1</em></span></div>
+      <i class="bar" id="spdBar"><b></b></i>
+      <div class="hp-row"><span class="lbl">HULL</span><i class="bar" id="hpBar"><b></b></i></div>
+    </div>
+  </div>
+
+  <div class="corner br">
+    <div class="skills">
+      <div class="tile" id="warpTile"><kbd>Q</kbd><span class="nm">WARP</span><div class="pips" id="warpPips"></div></div>
+      <div class="tile pink" id="rewindTile"><kbd>E</kbd><span class="nm">REWIND</span><div class="pips" id="rewindPips"></div></div>
+      <div class="tile hold" id="shiftTile"><kbd>SHIFT</kbd><span class="nm">SURGE</span></div>
+      <div class="tile hold" id="spaceTile"><kbd>SPACE</kbd><span class="nm">ROCKET</span></div>
+    </div>
+    <div id="energy"><span class="lbl">ENERGY</span><i class="bar"><b id="enBlue"></b><b id="enGold"></b><s></s></i><span id="enNum">100</span></div>
+  </div>
+
+  <div id="callouts"></div>
+  <div id="busted"><span>BUSTED</span><i class="bar"><b></b></i></div>
+</div>
+</div>
+
+<div id="count"><div id="countN">3</div></div>
+
+<!-- ── title ───────────────────────────────────────────────────────────── -->
+<section class="screen" id="titleScreen">
+  <div class="title-col">
+    <h1 class="logo"><span>CHRONO</span><span>CHASE</span></h1>
+    <p class="tagline">The city is empty. Except for them.</p>
+    <nav class="menu">
+      <button id="btnContinue" class="btn primary" hidden><span>CONTINUE</span><small id="continueInfo"></small></button>
+      <button id="btnPlay" class="btn primary"><span>PLAY</span></button>
+      <button id="btnBoard" class="btn"><span>LEADERBOARD</span></button>
+      <button id="btnSettings" class="btn"><span>SETTINGS</span></button>
+      <a class="btn ghost" href="../"><span>BACK TO BROKEN GEMS</span></a>
+    </nav>
+    <div id="bestLine"></div>
+  </div>
+  <div class="keys">
+    <div><kbd>W A S D</kbd><span>DRIVE — turns drift on their own</span></div>
+    <div><kbd>Q</kbd><span>TIME WARP — one second ahead</span></div>
+    <div><kbd>E</kbd><span>REWIND — one second back</span></div>
+    <div><kbd>SHIFT</kbd><span>SURGE — faster car, slower cops</span></div>
+    <div><kbd>SPACE</kbd><span>ROCKET — hold to lift, steer in the air</span></div>
+    <div><kbd>ESC</kbd><span>PAUSE</span><kbd>M</kbd><span>MUTE</span></div>
+  </div>
+</section>
+
+<section class="screen dim" id="pauseScreen">
+  <div class="panel">
+    <h2>PAUSED</h2>
+    <nav class="menu">
+      <button id="btnResume" class="btn primary"><span>RESUME</span></button>
+      <button id="btnPauseSettings" class="btn"><span>SETTINGS</span></button>
+      <button id="btnQuit" class="btn"><span>SAVE AND QUIT</span></button>
+    </nav>
+    <p class="note">Your run is saved on this computer. Come back any time.</p>
+  </div>
+</section>
+
+<section class="screen dim" id="deadScreen">
+  <div class="panel wide">
+    <h2 id="deadKind" class="busted">BUSTED</h2>
+    <div id="deadStars" class="star-row"></div>
+    <div class="final"><span>SCORE</span><b id="deadScore">0</b><em id="deadBest"></em></div>
+    <div id="deadStats" class="stats"></div>
+    <form id="deadForm" autocomplete="off">
+      <input id="nameIn" maxlength="16" placeholder="YOUR NAME" spellcheck="false">
+      <button id="btnSubmit" class="btn primary" type="submit"><span>POST SCORE</span></button>
+    </form>
+    <div id="submitMsg"></div>
+    <nav class="menu row">
+      <button id="btnRetry" class="btn primary" type="button"><span>DRIVE AGAIN</span></button>
+      <button id="btnDeadBoard" class="btn" type="button"><span>LEADERBOARD</span></button>
+      <button id="btnDeadMenu" class="btn" type="button"><span>MENU</span></button>
+    </nav>
+  </div>
+</section>
+
+<section class="screen dim" id="boardScreen">
+  <div class="panel wide">
+    <h2>LEADERBOARD</h2>
+    <div id="boardNote" class="note"></div>
+    <div id="boardList"></div>
+    <nav class="menu row"><button id="btnBoardBack" class="btn"><span>BACK</span></button></nav>
+  </div>
+</section>
+
+<section class="screen dim" id="settingsScreen">
+  <div class="panel">
+    <h2>SETTINGS</h2>
+    <label class="set"><span>MASTER</span><input type="range" id="vol_master" min="0" max="1" step="0.05"></label>
+    <label class="set"><span>MUSIC</span><input type="range" id="vol_music" min="0" max="1" step="0.05"></label>
+    <label class="set"><span>EFFECTS</span><input type="range" id="vol_sfx" min="0" max="1" step="0.05"></label>
+    <label class="set"><span>GRAPHICS</span>
+      <select id="qualitySel">
+        <option value="auto">AUTO</option><option value="low">LOW</option><option value="medium">MEDIUM</option><option value="high">HIGH</option>
+      </select>
+    </label>
+    <div class="note" id="qualityNow"></div>
+    <nav class="menu row"><button id="btnSettingsBack" class="btn"><span>BACK</span></button></nav>
+  </div>
+</section>
+
+<section class="screen dim" id="loadingScreen"><div class="panel"><h2>LOADING RUN</h2></div></section>
+
+<div id="boot"><div class="boot-in"><div class="logo small"><span>CHRONO</span><span>CHASE</span></div><div id="bootTxt">LOADING</div><i class="boot-bar"></i></div></div>
+<noscript><p style="color:#fff;font:16px sans-serif;padding:40px">Chrono Chase needs JavaScript and WebGL.</p></noscript>
+<script>
+  /* if the module never boots (no WebGL, old browser), say so instead of hanging */
+  addEventListener("error", e => { const t = document.getElementById("bootTxt"); if (t) t.textContent = "COULD NOT START — " + (e.message || "ERROR").toUpperCase(); });
+  addEventListener("unhandledrejection", e => { const t = document.getElementById("bootTxt"); if (t) t.textContent = "COULD NOT START — " + String(e.reason && e.reason.message || e.reason).toUpperCase(); });
+</script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

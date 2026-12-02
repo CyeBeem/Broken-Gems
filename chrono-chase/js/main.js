@@ -1,0 +1,728 @@
+/* Chrono Chase -- the game. Boots the renderer and world, then runs the
+   state machine: menu -> countdown -> play <-> pause -> dying -> dead.
+
+   Physics runs on a fixed 60 Hz clock. "World time" can be slowed or
+   stopped (the time skills, the death beat); the pursuit runs on its own
+   clock on top of that, at half speed while Shift is held. */
+
+import * as THREE from "three";
+import { City } from "./city.js";
+import { makeSky, makeRain, FOG_COLOR } from "./sky.js";
+import { makeEnvironment, playerMaterials, U } from "./materials.js";
+import { playerCar, silhouette, vehicleTemplate } from "./assets.js";
+import { newCarState, copyCar, stepCar, PlayerView } from "./player.js";
+import { ChaseCam } from "./camera.js";
+import { Post } from "./post.js";
+import { Input } from "./input.js";
+import { FX } from "./fx.js";
+import { Police } from "./police.js";
+import { Skills } from "./skills.js";
+import { Missions } from "./missions.js";
+import { Audio } from "./audio.js";
+import { Music } from "./music.js";
+import { HUD, starSVG, paintStar, slotTiers } from "./hud.js";
+import { RunSave, Prefs } from "./save.js";
+import { fetchTop, submitScore, cleanName } from "./leaderboard.js";
+import { CITY, CAR, SKILLS, SCORE, MAX_STARS, starHeat, AIR_ROLES, TIERS } from "./config.js";
+import { clamp, damp, wrapAngle, smooth, fmtInt } from "./util.js";
+
+const $ = id => document.getElementById(id);
+const P = CITY.PITCH;
+const params = new URLSearchParams(location.search);
+const viewW = () => +params.get("w") || innerWidth, viewH = () => +params.get("h") || innerHeight;
+
+/* ── quality ─────────────────────────────────────────────────────────────── */
+function autoQuality() {
+  const cores = navigator.hardwareConcurrency || 4, mem = navigator.deviceMemory || 8;
+  const mobile = /Android|iPhone|iPad|CrOS/.test(navigator.userAgent);
+  if (cores <= 4 || mem <= 4 || mobile) return "low";
+  if (cores <= 6) return "medium";
+  return "high";
+}
+const qPref = params.get("q") || Prefs.get("quality", "auto");
+const quality = qPref === "auto" ? autoQuality() : qPref;
+
+/* ── renderer and world ──────────────────────────────────────────────────── */
+const canvas = $("view");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: !!params.get("w") });
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(FOG_COLOR, quality === "low" ? 0.0068 : 0.0058);
+scene.environment = makeEnvironment(renderer);
+scene.add(new THREE.HemisphereLight(0x4a4f78, 0x1a1020, 0.55));
+const moon = new THREE.DirectionalLight(0x8ea4ff, 0.35); moon.position.set(-40, 80, 30); scene.add(moon);
+
+const bootMsg = t => { const b = $("bootTxt"); if (b) b.textContent = t; };
+bootMsg("BUILDING THE CITY");
+makeSky(scene);
+const rain = makeRain(scene, quality === "low" ? 900 : 2200);
+const city = new City(scene, 1337, quality);
+await city.init(renderer);
+bootMsg("WARMING UP THE ENGINE");
+const mats = playerMaterials(quality);
+const carH = await playerCar(mats);
+const view = new PlayerView(carH);
+scene.add(view.group);
+const ghostGeo = await silhouette("player");
+
+/* A fixed set of real lights -- the count never changes, so no shader ever
+   recompiles mid-chase. Lamps light the car as it passes; the nearest
+   light bars throw red and blue onto it. */
+const lampLights = [0, 1].map(() => { const l = new THREE.PointLight(0xffb878, 0, 24, 1.4); scene.add(l); return l; });
+const carFill = new THREE.PointLight(0x8a7cff, 5, 16, 1.2); scene.add(carFill);
+const copLights = (quality === "low" ? [0] : [0, 1]).map(() => { const l = new THREE.PointLight(0xff2030, 0, 26, 1.5); scene.add(l); return l; });
+const nearLamps = [];
+
+const cam = new ChaseCam(viewW() / viewH());
+const post = new Post(renderer, quality);
+const input = new Input();
+const audio = new Audio();
+const music = new Music(audio);
+const fx = new FX(scene, quality, ghostGeo);
+
+/* ── the game object ─────────────────────────────────────────────────────── */
+const G = window.__cc = {
+  scene, city, fx, audio, cam, post, renderer, quality,
+  mode: "boot", car: newCarState(), stars: 0, heat: 0, score: 0, mult: 1, hp: CAR.hp, maxHp: CAR.hp,
+  runTime: 0, distance: 0, bust: 0, evade: 0, copsNear: 0, wantRoadblock: false,
+  stats: {}, auto: null, ctl: { steer: 0, throttle: 0, brake: 0, boost: false, rocket: false },
+  stop: null, deathT: 0, deathKind: "", countT: 0, dmgFlash: 0, flash: 0, lastHurt: -9, lastDanger: -9,
+  sprays: [], saveT: 0
+};
+G.skills = new Skills();
+G.police = new Police(G);
+G.missions = new Missions(G);
+G.hud = new HUD(G);
+
+/* ── hooks the pursuit calls ── */
+G.say = (text, kind) => G.hud.callout(text, kind || "trick");
+G.shake = n => cam.shake(n);
+G.damage = (amount, kind) => {
+  if (G.mode !== "play" || G.stop) return;
+  G.hp -= amount;
+  G.lastHurt = G.runTime; G.lastDanger = G.runTime;
+  G.dmgFlash = Math.min(1, G.dmgFlash + amount / 25);
+  cam.shake(Math.min(0.8, amount / 30));
+  if (kind === "blast" || kind === "bullet") audio.crash(Math.min(1, amount / 30), G.car.x, G.car.z);
+  if (G.hp <= 0) die("WRECKED");
+};
+G.knock = (dx, dz, f) => {
+  const d = Math.hypot(dx, dz) || 1, c = G.car;
+  c.vx += dx / d * f; c.vz += dz / d * f;
+  if (f > 5) { c.onGround = false; c.vy = Math.max(c.vy, f * 0.45); }
+};
+G.smashProp = (p, vx, vy, vz) => smash(p, vx, vy, vz, false);
+G.onTakedown = u => {
+  if (G.mode !== "play") return;
+  addScore(SCORE.takedown * Math.max(1, Math.sqrt(u.def.mass || 1)));
+  addHeat(12 + G.stars * 1.5);
+  G.missions.bump("takedown");
+  G.hud.callout("TAKEDOWN", "good", u.def.name.toUpperCase());
+  G.stats.takedowns = (G.stats.takedowns || 0) + 1;
+};
+G.onRoadblockEvaded = () => {
+  if (G.mode !== "play") return;
+  addScore(400 + G.stars * 20);
+  G.missions.bump("roadblock");
+  G.hud.callout("ROADBLOCK EVADED", "good");
+};
+function addScore(pts) { G.score += pts * G.mult; }
+function addHeat(h) {
+  if (G.stars >= MAX_STARS) return;
+  G.heat += h;
+  let s = G.stars;
+  while (s < MAX_STARS && G.heat >= starHeat(s + 1)) s++;
+  if (s !== G.stars) {
+    G.stars = s;
+    G.mult = 1 + G.stars * SCORE.starMul;
+    audio.chime("star");
+    G.police.preload(G.stars);
+    if (s >= MAX_STARS) G.hud.callout("ALL BLACK STARS", "tier", "YOU BEAT CHRONO CHASE");
+  }
+}
+G.addScore = addScore; G.addHeat = addHeat;
+
+/* ── spawning a run ──────────────────────────────────────────────────────── */
+function freshRun() {
+  G.police.clear();
+  fx.skids.clear();
+  const i = Math.floor(Math.random() * 40 - 20), j = Math.floor(Math.random() * 40 - 20);
+  G.car = newCarState(i * P, (j + 0.5) * P - 20, 0);
+  Object.assign(G, { stars: 1, heat: starHeat(1), score: 0, mult: 1 + SCORE.starMul, hp: CAR.hp, runTime: 0, distance: 0, bust: 0,
+    copsNear: 0, stop: null, sprays: [], stats: {}, lastHurt: -9, lastDanger: -9, dmgFlash: 0 });
+  G.skills.reset();
+  G.missions.reset();
+  G.police.spawnT = 1.5;
+  G.police.rbT = 30;
+  city.update(G.car.x, G.car.z);
+  cam.snap(G.car);
+}
+function snapshot() {
+  const units = G.police.units.filter(u => !u.gone && !u.wreck && !u.parked && u.role !== "jet" && u.role !== "gunship")
+    .map(u => ({ type: u.type, x: u.x, y: u.y, z: u.z, yaw: u.yaw, vx: u.vx, vz: u.vz, hp: u.hp, mode: u.mode }));
+  return {
+    car: copyCar(G.car), stars: G.stars, heat: G.heat, score: G.score, hp: G.hp, runTime: G.runTime, distance: G.distance,
+    skills: G.skills.save(), missions: G.missions.save(), units, stats: G.stats,
+    destroyed: [...city.destroyed].slice(-400)
+  };
+}
+async function resumeRun(d) {
+  freshRun();
+  Object.assign(G.car, d.car);
+  Object.assign(G, { stars: d.stars, heat: d.heat, score: d.score, hp: d.hp, runTime: d.runTime, distance: d.distance, stats: d.stats || {} });
+  G.mult = 1 + G.stars * SCORE.starMul;
+  G.skills.load(d.skills);
+  G.missions.active = []; G.missions.load(d.missions);
+  for (const id of d.destroyed || []) city.destroyed.add(id);
+  const types = [...new Set((d.units || []).map(u => u.type))];
+  await Promise.all(types.map(t => G.police.templates[t] ? null : vehicleTemplate(t).then(tp => { G.police.templates[t] = tp; })));
+  for (const s of d.units || []) {
+    const u = G.police.spawn(s.type, { x: s.x, z: s.z, yaw: s.yaw }, { mode: s.mode });
+    if (u) { u.y = s.y; u.vx = s.vx; u.vz = s.vz; u.hp = s.hp; }
+  }
+  G.police.preload(G.stars);
+  city.center = null;
+  city.update(G.car.x, G.car.z);
+  cam.snap(G.car);
+}
+
+/* ── state changes ───────────────────────────────────────────────────────── */
+function setMode(m) {
+  G.mode = m;
+  document.body.dataset.mode = m;
+  G.hud.show(m === "play" || m === "count" || m === "pause" || m === "dying");
+}
+function startCountdown() {
+  setMode("count");
+  G.countT = 3;
+  G.lastCount = 4;
+  $("count").classList.add("show");
+}
+function newRun() {
+  audio.start(); music.start();
+  RunSave.clear();
+  freshRun();
+  showScreen(null);
+  startCountdown();
+}
+async function continueRun() {
+  const d = RunSave.read();
+  if (!d) return newRun();
+  audio.start(); music.start();
+  showScreen("loadingScreen");
+  await resumeRun(d);
+  showScreen(null);
+  startCountdown();
+}
+function die(kind) {
+  if (G.mode !== "play") return;
+  G.deathKind = kind;
+  G.deathT = 0;
+  setMode("dying");
+  RunSave.clear();
+  audio.crash(1.2, G.car.x, G.car.z);
+  cam.shake(1.2);
+  if (kind === "WRECKED") { fx.explosion(G.car.x, G.car.y, G.car.z, 1.3); audio.explode(G.car.x, G.car.z, 1); }
+  G.hud.callout(kind, "bad");
+}
+function pause(on) {
+  if (on && G.mode === "play") { setMode("pause"); showScreen("pauseScreen"); audio.silence(); saveNow(); }
+  else if (!on && G.mode === "pause") { showScreen(null); startCountdown(); }
+}
+function saveNow() { if (G.mode === "play" || G.mode === "pause" || G.mode === "count") RunSave.write(snapshot()); }
+addEventListener("pagehide", saveNow);
+document.addEventListener("visibilitychange", () => { if (document.hidden) { saveNow(); if (G.mode === "play") pause(true); } });
+
+/* ── smashing props ──────────────────────────────────────────────────────── */
+const HEAVY = { streetlamp: 0.8, traffic_light: 0.78, bus_stop: 0.72, phone_booth: 0.8, vending: 0.78, planter_tree: 0.74, barrier: 0.82 };
+const _props = [];
+function smash(p, vx, vy, vz, byPlayer) {
+  if (city.destroyed.has(p.id) || p.dead) return;
+  if (p.rb) { p.dead = true; city.rebuild(); } else city.hideProp(p);
+  const geo = city.propGeo[p.type];
+  if (geo) fx.launchDebris(geo, city.debrisMat, p, vx, vy, vz, { x: (Math.random() - 0.5) * 8, z: (Math.random() - 0.5) * 8 });
+  fx.spark(p.x, 0.8, p.z, 10);
+  if (p.type === "streetlamp" || p.type === "traffic_light") fx.spark(p.x, 7, p.z, 18, null, [1, 0.85, 0.6]);
+  audio.smash(p.type, p.x, p.z);
+  if (!byPlayer || G.mode !== "play") return;
+  G.stats.props = (G.stats.props || 0) + 1;
+  addScore(SCORE.prop);
+  addHeat(0.4);
+  G.missions.bump("smash");
+  if (p.type === "stop_sign") G.missions.bump("stopsigns");
+  if (p.type === "hydrant") { G.missions.bump("hydrants"); G.sprays.push({ x: p.x, z: p.z, t: 8 }); }
+}
+function propCollisions(c) {
+  const sp = Math.hypot(c.vx, c.vz);
+  city.propsNear(c.x, c.z, 1.5, _props);
+  for (const p of _props) {
+    if (c.y > 2.5) continue;
+    if (p.spikes) {
+      if (!p.popped) { p.popped = true; G.damage(12, "spikes"); c.vx *= 0.7; c.vz *= 0.7; G.hud.callout("SPIKES", "bad"); fx.spark(c.x, 0.3, c.z, 14); }
+      continue;
+    }
+    if (p.type === "jersey") {
+      // concrete: a wall
+      const dx = c.x - p.x, dz = c.z - p.z, d = Math.hypot(dx, dz) || 1, nx = dx / d, nz = dz / d;
+      const vn = c.vx * nx + c.vz * nz;
+      if (vn < 0) { c.vx -= nx * vn * 1.4; c.vz -= nz * vn * 1.4; if (-vn > 10) { G.damage((-vn - 10) * 0.9, "crash"); audio.crash(-vn / 30, p.x, p.z); } }
+      c.x = p.x + nx * 2.6; c.z = p.z + nz * 2.6;
+      continue;
+    }
+    if (sp < 7) {
+      // too slow to break it: just get pushed aside
+      const dx = c.x - p.x, dz = c.z - p.z, d = Math.hypot(dx, dz) || 1, r = 1.1 + city.propRadius(p.type);
+      c.x = p.x + dx / d * r; c.z = p.z + dz / d * r;
+      continue;
+    }
+    smash(p, c.vx * 0.8 + (Math.random() - 0.5) * 4, 4 + sp * 0.12, c.vz * 0.8 + (Math.random() - 0.5) * 4, true);
+    const k = HEAVY[p.type] || 0.95;
+    c.vx *= k; c.vz *= k;
+    if (k < 0.9) { cam.shake(0.25); G.damage(2, "prop"); }
+  }
+}
+
+/* ── the pursuit, from the player's side ─────────────────────────────────── */
+function copContacts(c) {
+  const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+  const sp = Math.hypot(c.vx, c.vz), velYaw = Math.atan2(c.vx, c.vz);
+  let near = 0, close = 0, heliD = 0;
+  const sirens = [];
+  for (const u of G.police.units) {
+    if (u.gone) continue;
+    const dx = u.x - c.x, dz = u.z - c.z, d = Math.hypot(dx, dz);
+    if (AIR_ROLES.has(u.role)) { if ((u.role === "heli") && !u.wreck && (!heliD || d < heliD)) heliD = d; if (d < 120 && !u.wreck) near++; continue; }
+    if (u.wreck) continue;
+    if (u.lights && d < 160) sirens.push({ x: u.x, z: u.z, vx: u.vx, vz: u.vz, id: u.id, d });
+    if (d < 90) near++;
+    if (d < 10) close++;
+    // ── collision: two capsules, each as a pair of circles ──
+    if (d < u.len * 0.5 + 4 && Math.abs((u.y || 0) - c.y) < 2) {
+      const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
+      let hitV = 0;
+      for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
+        const ax = c.x + fx_ * a, az = c.z + fz * a, bx = u.x + ufx * b, bz = u.z + ufz * b;
+        const ex = ax - bx, ez = az - bz, ed = Math.hypot(ex, ez), m = 1.0 + u.rad;
+        if (ed >= m || ed < 1e-4) continue;
+        const nx = ex / ed, nz = ez / ed, pen = m - ed;
+        const mp = 1.4, mu = u.parked ? 30 : (u.def.mass || 1);
+        const wp = mu / (mp + mu), wu = mp / (mp + mu);
+        c.x += nx * pen * wp; c.z += nz * pen * wp;
+        u.x -= nx * pen * wu; u.z -= nz * pen * wu;
+        const rv = (c.vx - u.vx) * nx + (c.vz - u.vz) * nz;
+        if (rv < 0) {
+          const j = -rv * 1.25;
+          c.vx += nx * j * wp; c.vz += nz * j * wp;
+          u.vx -= nx * j * wu; u.vz -= nz * j * wu;
+          hitV = Math.max(hitV, -rv);
+        }
+      }
+      if (hitV > 3) {
+        u.hitT = G.runTime;
+        const mu = u.def.mass || 1;
+        if (hitV > 9) {
+          G.damage((hitV - 9) * 0.55 * Math.sqrt(mu) * (G.skills.boost ? 0.6 : 1), "crash");
+          u.hp -= (hitV - 6) * 2.4 / Math.sqrt(mu) * (G.skills.boost ? 2 : 1);
+          audio.crash(Math.min(1.3, hitV / 26), (c.x + u.x) / 2, (c.z + u.z) / 2);
+          fx.spark((c.x + u.x) / 2, 0.8, (c.z + u.z) / 2, 8 + hitV * 0.6);
+          cam.shake(Math.min(0.7, hitV / 40));
+        }
+      }
+    }
+    // ── near misses: came within a car's width at speed, never touched ──
+    const relV = Math.hypot(c.vx - u.vx, c.vz - u.vz);
+    if (d < 5.2 && relV > 18 && !(u.hitT > G.runTime - 1)) u.nearArmed = true;
+    if (u.nearArmed && d > 10) {
+      u.nearArmed = false;
+      if (!(u.hitT > G.runTime - 1.5) && (u.nearCd || 0) < G.runTime) {
+        u.nearCd = G.runTime + 3;
+        addScore(SCORE.nearMiss); G.missions.bump("nearmiss"); G.stats.nearMisses = (G.stats.nearMisses || 0) + 1;
+        G.hud.callout("NEAR MISS", "trick");
+        audio.whoosh(u.x, u.z, 1);
+      }
+    }
+    // ── jukes: a cop that was on you carried on when you turned ──
+    if (!u.parked && d < 22 && sp > 12 && u.jukeYaw === undefined) {
+      const closing = (u.vx * -dx + u.vz * -dz) / (d || 1) > 6;
+      if (closing) { u.jukeYaw = velYaw; u.jukeT = G.runTime; }
+    }
+    if (u.jukeYaw !== undefined) {
+      const turned = Math.abs(wrapAngle(velYaw - u.jukeYaw));
+      const away = (u.vx * dx + u.vz * dz) / (d || 1) > 4;    // the cop is moving away from you
+      if (d > 30 && turned > 0.9 && away && (u.jukeCd || 0) < G.runTime) {
+        u.jukeCd = G.runTime + 8;
+        addScore(SCORE.juke); G.missions.bump("jukes"); G.stats.jukes = (G.stats.jukes || 0) + 1;
+        G.hud.callout("JUKED", "good", u.def.name.toUpperCase());
+        u.jukeYaw = undefined;
+      } else if (G.runTime - u.jukeT > 3.5 || d > 70) u.jukeYaw = undefined;
+    }
+  }
+  sirens.sort((a, b) => a.d - b.d);
+  G.copsNear = near;
+  return { close, sirens, heliD };
+}
+
+/* ── time skills ─────────────────────────────────────────────────────────── */
+function useSkill(kind) {
+  if (G.mode !== "play" || G.stop) return;
+  const tile = $(kind + "Tile");
+  if (!G.skills.canUse(kind)) { audio.ui("denied"); tile.classList.remove("deny"); void tile.offsetWidth; tile.classList.add("deny"); return; }
+  const res = kind === "warp" ? G.skills.warpTo(G.car, G.ctl, city) : G.skills.rewindTo(G.car);
+  if (!res) return;
+  const pink = kind === "rewind";
+  if (pink && G.runTime - G.lastDanger < 1.6) G.missions.bump("rewind");
+  G.stop = { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) };
+  fx.mirage(pink ? res.path : [{ x: G.car.x, y: G.car.y, z: G.car.z, yaw: G.car.yaw }, ...res.path], pink);
+  audio.timeStop(pink, SKILLS.freeze);
+  tile.classList.remove("fire"); void tile.offsetWidth; tile.classList.add("fire");
+  G.stats[kind] = (G.stats[kind] || 0) + 1;
+}
+/* World time scale during a stop: ease down into the hit, hang, ease out. */
+function stopScale(st) {
+  if (st.t < st.hit) return 1 - smooth(0, st.hit, st.t);
+  if (st.t < st.hit + SKILLS.freeze) return 0;
+  return smooth(st.hit + SKILLS.freeze, st.len, st.t);
+}
+
+/* ── fixed step ──────────────────────────────────────────────────────────── */
+function step(dt) {
+  const c = G.car;
+  let ts = 1;
+  if (G.stop) {
+    const st = G.stop;
+    st.t += dt;
+    if (!st.landed && st.t >= st.hit) {
+      st.landed = true;
+      const ox = c.x, oy = c.y, oz = c.z;
+      Object.assign(c, st.res.state);
+      cam.teleport(ox - c.x, oy - c.y, oz - c.z);
+      c.lastImpact = 0;
+      const pink = st.kind === "rewind";
+      fx.shockwave(c.x, c.y, c.z, pink);
+      fx.shockwave(st.from.x, st.from.y, st.from.z, pink);
+      G.flash = 0.35; post.U.uFlashCol.value.set(pink ? 1 : 0.4, pink ? 0.4 : 0.9, 1);
+      cam.shake(0.35);
+      G.skills.hist.length = 0;
+      city.update(c.x, c.z);
+    }
+    ts = stopScale(st);
+    if (st.t >= st.len) G.stop = null;
+  }
+  if (G.mode === "dying") ts = 0.25;
+  const wdt = dt * ts;
+  const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };
+  if (G.mode === "dying") raw.throttle = 0, raw.boost = false, raw.rocket = false, raw.brake = 0.5;
+  const ctl = G.ctl = wdt > 0 ? G.skills.step(wdt, raw) : Object.assign(G.ctl, { steer: raw.steer, throttle: raw.throttle, brake: raw.brake });
+  const cdt = wdt * (G.skills.boost ? SKILLS.shiftCopTime : 1);
+  U.time.value += wdt; U.copTime.value += cdt;
+  if (wdt <= 0) return;
+
+  const prevGround = c.onGround, wasRamp = !!city.rampAt(c.x, c.z), prevAir = c.air;
+  const hit = stepCar(c, ctl, wdt, city);
+  G.skills.record(c, wdt);
+  if (hit > 12) { G.damage((hit - 12) * 1.1, "crash"); audio.crash(Math.min(1.2, hit / 30), c.x, c.z); fx.spark(c.x, 0.8, c.z, 8 + hit * 0.5); cam.shake(Math.min(0.8, hit / 35)); }
+  else if (hit > 4) { audio.crash(hit / 40, c.x, c.z); fx.spark(c.x, 0.6, c.z, 4); }
+  // ramps and air
+  if (c.launched && wasRamp) { G.missions.bump("ramps"); addScore(150); G.hud.callout("RAMP", "trick"); G.stats.ramps = (G.stats.ramps || 0) + 1; }
+  if (!prevGround && c.onGround && prevAir > 0.5) {
+    G.missions.bump("air", prevAir); addScore(SCORE.airPerSec * prevAir);
+    c.lastLand = Math.min(1.4, c.lastImpact / 10);
+    if (prevAir > 1.4) G.hud.callout(`AIR ${prevAir.toFixed(1)}s`, "trick");
+    fx.spark(c.x, 0.1, c.z, Math.min(20, c.lastImpact * 1.5));
+    cam.shake(Math.min(0.6, c.lastImpact / 30));
+  }
+  const sp = Math.hypot(c.vx, c.vz);
+  // drifting
+  if (c.onGround && c.drift > 0.45 && sp > 12) {
+    G.missions.bump("drift", sp * wdt);
+    addScore(SCORE.drift * sp * wdt);
+    G.stats.drift = (G.stats.drift || 0) + sp * wdt;
+  }
+  G.missions.bump("speed", sp * 3.6, true);
+  if (G.mode === "play") { G.distance += sp * wdt; addScore(SCORE.perMetre * sp * wdt * 0.1); G.runTime += wdt; }
+
+  // tyre marks and smoke
+  if (c.onGround && (c.drift > 0.3 || (ctl.brake && sp > 10) || (ctl.throttle && sp < 9 && sp > 1))) {
+    const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw), lx = Math.cos(c.yaw), lz = -Math.sin(c.yaw);
+    const str = Math.max(c.drift, ctl.brake ? 0.6 : 0.4);
+    for (const s of [-1, 1]) {
+      const wx = c.x - fx_ * 1.3 + lx * s * 0.78, wz = c.z - fz * 1.3 + lz * s * 0.78;
+      fx.skids.mark(s > 0 ? 0 : 1, wx, wz, c.y, str);
+      fx.tyreSmoke(wx, c.y, wz, c.vx, c.vz, str * 0.5);
+    }
+  } else { fx.skids.mark(0, 0, 0, 0, -1); fx.skids.mark(1, 0, 0, 0, -1); }
+
+  // the pursuit
+  G.police.update(wdt, cdt, c, G.stars);
+  const cc = copContacts(c);
+  G.contacts = cc;
+  propCollisions(c);
+
+  if (G.mode === "play") {
+    // heat: being chased warms things up
+    addHeat(wdt * (0.55 + G.stars * 0.03) * (1 + Math.min(1, G.copsNear / 3) * 0.6));
+    // busted: slow, boxed in by cops
+    const boxed = cc.close > 0 && sp < 6;
+    if (boxed) { G.bust += wdt * (0.32 + cc.close * 0.12); G.lastDanger = G.runTime; }
+    else G.bust = Math.max(0, G.bust - wdt * 0.6);
+    if (G.bust >= 1) die("BUSTED");
+    // slow repair when nothing has hit you for a while
+    if (G.runTime - G.lastHurt > 5) G.hp = Math.min(G.maxHp, G.hp + wdt * 2.5);
+  }
+  G.sprays = G.sprays.filter(s => (s.t -= wdt) > 0);
+}
+
+/* ── per-frame ───────────────────────────────────────────────────────────── */
+let acc = 0, last = performance.now();
+const FIXED = 1 / 60;
+const v3 = new THREE.Vector3();
+let perfT = 0, perfN = 0, perfSum = 0;
+let menuAng = 0;
+
+function frame(dtReal) {
+  input.poll();
+  if (input.mute) { const m = audio.toggleMute(); G.hud.callout(m ? "SOUND OFF" : "SOUND ON", "trick"); }
+  if (input.pause) { if (G.mode === "play") pause(true); else if (G.mode === "pause") pause(false); }
+  if (G.mode === "play") { if (input.warp) useSkill("warp"); if (input.rewind) useSkill("rewind"); }
+
+  const live = G.mode === "play" || G.mode === "dying";
+  if (live) {
+    acc += Math.min(dtReal, 0.1);
+    let n = 0;
+    while (acc >= FIXED && n < 5) { step(FIXED); acc -= FIXED; n++; }
+    if (n === 5) acc = 0;
+  }
+  const c = G.car;
+  const ts = G.stop ? stopScale(G.stop) : G.mode === "dying" ? 0.25 : live ? 1 : 0;
+
+  if (G.mode === "count") {
+    G.countT -= dtReal;
+    const n = Math.ceil(G.countT);
+    if (n !== G.lastCount && n > 0) { G.lastCount = n; const el = $("countN"); el.textContent = n; el.classList.remove("tick"); void el.offsetWidth; el.classList.add("tick"); audio.ui("count"); }
+    if (G.countT <= 0) { $("count").classList.remove("show"); audio.ui("go"); setMode("play"); G.hud.callout("GO", "good"); acc = 0; }
+  }
+  if (G.mode === "dying") { G.deathT += dtReal; if (G.deathT > 1.6) showDeath(); }
+
+  // world dressing
+  city.update(c.x, c.z);
+  city.follow(c.x, c.z);
+  const L = G.police.lightsFor(c);
+  city.setLights(c, L.lit.map(u => ({ x: u.x, z: u.z, phase: u.phase })), L.spots);
+  city.lampsNear(c.x, c.z, nearLamps);
+  lampLights.forEach((l, k) => { const n = nearLamps[k]; if (n) { l.position.set(n.x, 7.7, n.z); l.intensity = 70; } else l.intensity = 0; });
+  carFill.position.set(c.x, c.y + 6, c.z);
+  copLights.forEach((l, k) => {
+    const u = L.lit[k];
+    if (!u) { l.intensity = 0; return; }
+    const t = U.copTime.value + u.phase * 7.31;
+    const on = s => (s < 0.12 || (s > 0.22 && s < 0.34)) ? 1 : 0;
+    const r = on((t * 1.6) % 1), b = on((t * 1.6 + 0.5) % 1);
+    l.color.setRGB(r ? 1 : 0.1, 0.08, b ? 1 : 0.1);
+    l.intensity = (r || b) ? 55 : 4;
+    l.position.set(u.x, (u.y || 0) + 2.4, u.z);
+  });
+  for (const s of G.sprays) fx.spray(s.x, s.z, Math.min(1, s.t));
+
+  // car, camera, effects
+  view.sync(c, dtReal * Math.max(ts, 0.05), { lightsUp: G.mode !== "boot" });
+  let camera;
+  if (G.mode === "menu") {
+    menuAng += dtReal * 0.12;
+    const r = 7.2;
+    cam.cam.position.set(c.x + Math.sin(menuAng) * r, c.y + 1.5, c.z + Math.cos(menuAng) * r);
+    cam.cam.fov = 40; cam.cam.updateProjectionMatrix();
+    v3.set(c.x, c.y + 0.7, c.z);
+    cam.cam.lookAt(v3);
+    cam.cam.rotateY(0.16);          // the car sits right of centre, the title on the left
+    camera = cam.cam;
+  } else {
+    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0 });
+  }
+  fx.update(dtReal * ts, camera, c, c.spool, dtReal);
+  fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
+  if (G.skills.boost && ts > 0) {
+    G.boostFx = (G.boostFx || 0) + dtReal;
+    if (G.boostFx > 0.06) { G.boostFx = 0; fx.lightning(c, U.time.value, 1); if (audio.ok && Math.random() < 0.25) audio.crackle(0.08); }
+  }
+  rain.material.uniforms.uCam.value.copy(camera.position);
+  rain.material.uniforms.uVel.value.set(c.vx, c.vy, c.vz);
+
+  // post
+  const sp = Math.hypot(c.vx, c.vz);
+  const PU = post.U;
+  PU.uTime.value += dtReal;
+  PU.uRadial.value = live ? Math.max(0, (sp - 30) / 40) + (G.skills.boost ? 0.35 : 0) : 0;
+  PU.uBoost.value = damp(PU.uBoost.value, G.skills.boost ? 1 : 0, 6, dtReal);
+  G.dmgFlash = damp(G.dmgFlash, 0, 3, dtReal);
+  PU.uDamage.value = Math.max(G.dmgFlash, G.mode === "play" ? clamp(1 - G.hp / (G.maxHp * 0.35), 0, 1) * 0.45 : 0, G.bust * 0.5);
+  G.flash = damp(G.flash, 0, 7, dtReal);
+  PU.uFlash.value = G.flash;
+  if (G.stop) {
+    v3.set(c.x, c.y + 0.6, c.z).project(camera);
+    PU.uStop.value.set(v3.x * 0.5 + 0.5, v3.y * 0.5 + 0.5, G.stop.t / G.stop.len, G.stop.kind === "rewind" ? 2 : 1);
+  } else PU.uStop.value.w = 0;
+  PU.uCountdown.value = G.mode === "count" ? clamp(G.countT / 3, 0, 1) * 0.8 : G.mode === "pause" ? 1 : G.mode === "dead" ? 0.8 : G.mode === "menu" ? 0.2 : 0;
+  post.render(scene, camera);
+
+  // sound
+  if (audio.ok) {
+    audio.listener = { x: camera.position.x, z: camera.position.z, yaw: Math.atan2(c.x - camera.position.x, c.z - camera.position.z), vx: c.vx, vz: c.vz };
+    const cc = G.contacts || { sirens: [], heliD: 0 };
+    if (live) audio.update(dtReal, { speed: sp, throttle: G.ctl.throttle, drift: c.drift, onGround: c.onGround, boost: G.skills.boost, rocket: c.spool },
+      { sirens: G.mode === "play" ? cc.sirens : [], heli: cc.heliD });
+    const lvl = clamp(0.12 + G.copsNear * 0.07 + G.stars / 28 + (G.skills.boost ? 0.15 : 0), 0, 1);
+    music.update(dtReal, lvl, !!G.stop && stopScale(G.stop) < 0.2, G.mode === "menu" || G.mode === "dead");
+  }
+
+  if (G.mode === "play" || G.mode === "count" || G.mode === "dying" || G.mode === "pause") G.hud.update(dtReal);
+
+  // autosave
+  if (G.mode === "play") { G.saveT += dtReal; if (G.saveT > 2) { G.saveT = 0; saveNow(); } }
+
+  // dynamic resolution: hold the frame near 60 fps on slow machines
+  perfT += dtReal; perfN++; perfSum += dtReal;
+  if (perfT > 1.5) {
+    const avg = perfSum / perfN;
+    if (avg > 0.021) post.setScale(post.scale - 0.08);
+    else if (avg < 0.0135) post.setScale(post.scale + 0.04);
+    perfT = 0; perfN = 0; perfSum = 0;
+  }
+}
+function loop(t) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.1, (t - last) / 1000); last = t;
+  frame(dt);
+}
+
+/* ── screens ─────────────────────────────────────────────────────────────── */
+const SCREENS = ["titleScreen", "pauseScreen", "deadScreen", "boardScreen", "settingsScreen", "loadingScreen"];
+let screenBack = null;
+function showScreen(id, back) {
+  for (const s of SCREENS) $(s).classList.toggle("show", s === id);
+  if (back !== undefined) screenBack = back;
+}
+function refreshTitle() {
+  const save = RunSave.read();
+  $("btnContinue").hidden = !save;
+  $("btnPlay").querySelector("span").textContent = save ? "NEW RUN" : "PLAY";
+  $("btnPlay").classList.toggle("primary", !save);
+  $("continueInfo").innerHTML = save
+    ? `${save.stars} STAR${save.stars === 1 ? "" : "S"} &nbsp;/&nbsp; ${fmtInt(save.score)} &nbsp;/&nbsp; ${Math.floor(save.runTime / 60)}:${String(Math.floor(save.runTime % 60)).padStart(2, "0")}` : "";
+  const best = Prefs.get("best", 0);
+  $("bestLine").textContent = best ? `PERSONAL BEST  ${fmtInt(best)}` : "";
+}
+function toMenu() {
+  setMode("menu");
+  G.police.clear();
+  fx.skids.clear();
+  G.stop = null;
+  audio.silence();
+  G.car = newCarState(0, 30, 0.25);
+  city.update(G.car.x, G.car.z);
+  refreshTitle();
+  showScreen("titleScreen");
+}
+function showDeath() {
+  if (G.mode === "dead") return;
+  setMode("dead");
+  audio.silence();
+  const best = Prefs.get("best", 0), isBest = G.score > best;
+  if (isBest) Prefs.set("best", Math.round(G.score));
+  $("deadKind").textContent = G.deathKind;
+  $("deadKind").className = G.deathKind === "BUSTED" ? "busted" : "wrecked";
+  $("deadScore").textContent = fmtInt(G.score);
+  $("deadBest").textContent = isBest ? "NEW PERSONAL BEST" : best ? `BEST ${fmtInt(best)}` : "";
+  const tiers = slotTiers(G.stars), row = $("deadStars");
+  row.innerHTML = "";
+  for (let i = 0; i < 5; i++) { row.insertAdjacentHTML("beforeend", starSVG()); paintStar(row.lastElementChild, tiers[i]); }
+  const t = Math.floor(G.runTime), S = G.stats;
+  const stat = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+  $("deadStats").innerHTML = [
+    stat("STARS", G.stars), stat("TIME", `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`), stat("DISTANCE", (G.distance / 1000).toFixed(1) + " KM"),
+    stat("MISSIONS", G.missions.done), stat("TAKEDOWNS", S.takedowns || 0), stat("JUKES", S.jukes || 0),
+    stat("NEAR MISSES", S.nearMisses || 0), stat("PROPS", S.props || 0), stat("DRIFT", Math.round(S.drift || 0) + " M")
+  ].join("");
+  $("nameIn").value = Prefs.get("name", "");
+  $("submitMsg").textContent = "";
+  $("btnSubmit").disabled = false;
+  G.final = { score: Math.round(G.score), stars: G.stars, time: Math.round(G.runTime), dist: Math.round(G.distance) };
+  showScreen("deadScreen");
+  setTimeout(() => $("nameIn").focus(), 50);
+}
+async function openBoard(back) {
+  showScreen("boardScreen", back);
+  $("boardList").innerHTML = `<div class="b-empty">LOADING</div>`;
+  const { online, rows } = await fetchTop(50);
+  $("boardNote").textContent = online ? "GLOBAL" : "OFFLINE — SCORES FROM THIS COMPUTER";
+  if (!rows.length) { $("boardList").innerHTML = `<div class="b-empty">NO SCORES YET</div>`; return; }
+  const me = Prefs.get("name", "");
+  $("boardList").innerHTML = rows.map((r, i) =>
+    `<div class="b-row${r.name === me ? " me" : ""}"><span class="b-rank">${i + 1}</span><span class="b-name">${escapeHtml(r.name)}</span>` +
+    `<span class="b-stars">${starSVG("mini")}<i>${r.stars || 0}</i></span><span class="b-score">${fmtInt(r.score)}</span></div>`).join("");
+  [...$("boardList").querySelectorAll(".b-row")].forEach((el, i) =>
+    paintStar(el.querySelector(".star"), Math.min(TIERS.length - 1, Math.max(0, Math.floor(((rows[i].stars || 1) - 1) / 5)))));
+}
+const escapeHtml = s => String(s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+
+function bindUI() {
+  const click = (id, fn) => $(id).addEventListener("click", e => { audio.start(); music.start(); audio.ui("click"); fn(e); });
+  click("btnPlay", () => newRun());
+  click("btnContinue", () => continueRun());
+  click("btnBoard", () => openBoard("titleScreen"));
+  click("btnSettings", () => { syncSettings(); showScreen("settingsScreen", "titleScreen"); });
+  click("btnResume", () => pause(false));
+  click("btnPauseSettings", () => { syncSettings(); showScreen("settingsScreen", "pauseScreen"); });
+  click("btnQuit", () => { saveNow(); toMenu(); });
+  click("btnRetry", () => newRun());
+  click("btnDeadMenu", () => toMenu());
+  click("btnDeadBoard", () => openBoard("deadScreen"));
+  click("btnBoardBack", () => showScreen(screenBack || "titleScreen"));
+  click("btnSettingsBack", () => showScreen(screenBack || "titleScreen"));
+  $("deadForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const name = cleanName($("nameIn").value);
+    if (name.length < 2) { $("submitMsg").textContent = "NAME NEEDS 2+ CHARACTERS"; return; }
+    Prefs.set("name", name);
+    $("btnSubmit").disabled = true;
+    $("submitMsg").textContent = "SENDING";
+    const r = await submitScore({ name, ...G.final });
+    $("submitMsg").textContent = r.ok ? `POSTED  —  RANK #${r.rank}` : r.error.toUpperCase();
+    if (!r.ok) $("btnSubmit").disabled = false;
+  });
+  for (const k of ["master", "music", "sfx"]) $("vol_" + k).addEventListener("input", e => { audio.vol[k] = +e.target.value; audio.applyVolume(); });
+  $("qualitySel").addEventListener("change", e => { Prefs.set("quality", e.target.value); saveNow(); location.reload(); });
+}
+function syncSettings() {
+  for (const k of ["master", "music", "sfx"]) $("vol_" + k).value = audio.vol[k];
+  $("qualitySel").value = Prefs.get("quality", "auto");
+  $("qualityNow").textContent = `RUNNING ${quality.toUpperCase()}`;
+}
+
+/* ── go ──────────────────────────────────────────────────────────────────── */
+addEventListener("resize", () => { post.resize(viewW(), viewH()); cam.cam.aspect = viewW() / viewH(); });
+bindUI();
+G.police.preload(4);
+toMenu();
+requestAnimationFrame(loop);
+$("boot").classList.add("gone");
+setTimeout(() => $("boot").remove(), 900);
+
+/* dev hooks: drive the game by hand and capture frames from a hidden window */
+G.frame = frame;
+G.advance = (seconds, ctl) => { const save = G.auto; if (ctl) G.auto = () => ctl; for (let k = 0; k < Math.round(seconds * 60); k++) frame(1 / 60); G.auto = save; };
+G.shot = async name => { await fetch("/__shot?n=" + name, { method: "POST", body: canvas.toDataURL("image/png") }); return name; };
+Object.assign(G, { newRun, useSkill, toMenu, die, showScreen });
+
+/* ?demo=N: start straight into a run at N stars with a simple autopilot
+   (for capturing the HUD in a headless browser). */
+if (params.get("demo") && /^(localhost|127.0.0.1)$/.test(location.hostname)) {
+  newRun(); G.countT = 0.01;
+  G.addHeat(starHeat(+params.get("demo") || 1) - G.heat);
+  G.auto = c => {
+    const lx = Math.round(c.x / P) * P, want = Math.atan2(lx - c.x, 25);
+    return { steer: clamp(wrapAngle(want - c.yaw) * 2, -1, 1), throttle: 1, brake: 0, boost: !!params.get("boost"), rocket: false };
+  };
+  if (params.get("die")) setTimeout(() => { G.score = 48210; G.stats = { takedowns: 3, jukes: 5, nearMisses: 9, props: 41, drift: 812 }; G.mode = "play"; die("BUSTED"); G.deathT = 2; }, +params.get("die") * 1000);
+}
