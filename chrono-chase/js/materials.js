@@ -47,15 +47,16 @@ export function vaMaterial(opts = {}) {
         vRM = aRM; vEmit = aEmit;
         ${inst ? "vPhase = aInst.x; if (aInst.y > 0.5) transformed *= 0.0;" : "vPhase = uPhase;"}`);
     if (!inst) sh.uniforms.uPhase = this.userData.phase || (this.userData.phase = { value: Math.random() });
+    sh.uniforms.uLive = (!inst && this.userData.live) || { value: 1 };
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>
-        uniform float uTime; uniform float uCopTime;
+        uniform float uTime; uniform float uCopTime; uniform float uLive;
         varying vec2 vRM; varying vec4 vEmit; varying float vPhase;
         ${FLASH_GLSL}`)
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = vRM.x;")
       .replace("#include <metalnessmap_fragment>", "float metalnessFactor = vRM.y;")
       .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
-        totalEmissiveRadiance += vEmit.rgb * flashMask(vEmit.w, vPhase);`);
+        totalEmissiveRadiance += vEmit.rgb * flashMask(vEmit.w, vPhase) * uLive;`);
   };
   m.customProgramCacheKey = () => "va" + (opts.instanced ? "i" : "");
   return m;
@@ -88,7 +89,7 @@ export function vaMaterialFor(base) {
   const m = base.clone();
   m.onBeforeCompile = base.onBeforeCompile;
   m.customProgramCacheKey = base.customProgramCacheKey;
-  m.userData = { phase: { value: Math.random() } };
+  m.userData = { phase: { value: Math.random() }, live: { value: 1 } };
   return m;
 }
 

@@ -681,11 +681,22 @@ export class Police {
   }
 
   takedown(u) {
-    u.wreck = 9;
+    u.wreck = 12;
     u.hp = 0;
-    this.g.fx.explosion(u.x, u.y, u.z, AIR_ROLES.has(u.role) ? 1.4 : 1.1);
+    const big = Math.min(2.2, 1.2 + (u.def.mass || 1) * 0.12);
+    this.g.fx.explosion(u.x, u.y, u.z, AIR_ROLES.has(u.role) ? 1.6 : big);
     this.g.audio && this.g.audio.explode(u.x, u.z, 1.2);
+    // scorched, lights dead, thrown up and over
     u.mat.userData.dead = true;
+    if (u.mat.userData.live) u.mat.userData.live.value = 0;
+    u.mat.color.setRGB(0.2, 0.18, 0.17);
+    u.lights = false;
+    if (!AIR_ROLES.has(u.role)) {
+      const light = 1 / Math.sqrt(u.def.mass || 1);
+      u.vy = (6 + this.r() * 4) * light + 2; u.y = Math.max(u.y, 0.05);
+      u.roll = (this.r() - 0.5) * 7 * light; u.pitchV = (this.r() - 0.5) * 5 * light;
+      u.tumble = { x: 0, z: 0 };
+    }
     this.g.onTakedown && this.g.onTakedown(u);
     // air units fall
     if (AIR_ROLES.has(u.role)) u.vy = -2;
@@ -693,12 +704,30 @@ export class Police {
   wreckStep(u, dt) {
     u.wreck -= dt;
     u.vx *= Math.exp(-1.8 * dt); u.vz *= Math.exp(-1.8 * dt);
-    if (u.y > 0) { u.vy -= 18 * dt; u.y = Math.max(0, u.y + u.vy * dt); if (u.y === 0 && AIR_ROLES.has(u.role)) { this.g.fx.explosion(u.x, 0, u.z, 1.2); u.vy = 0; } }
+    if (u.y > 0 || u.vy > 0) {
+      u.vy -= 18 * dt; u.y = Math.max(0, u.y + u.vy * dt);
+      if (u.y === 0) {
+        if (AIR_ROLES.has(u.role)) { this.g.fx.explosion(u.x, 0, u.z, 1.4); this.g.audio && this.g.audio.explode(u.x, u.z, 1); }
+        else { this.g.fx.spark(u.x, 0.3, u.z, 14); this.g.audio && this.g.audio.crash(0.6, u.x, u.z); }
+        u.vy = u.vy < -6 ? -u.vy * 0.25 : 0;            // one small bounce
+        u.roll *= 0.4; u.pitchV *= 0.4;
+      }
+    }
     u.x += u.vx * dt; u.z += u.vz * dt;
-    if (Math.random() < 0.3) this.g.fx.smokePuff(u.x, u.y + 1.2, u.z, 1, { c: 0.08, a: 0.5, s0: 1, s1: 4.5, life: 2.4, vy: 2.6 });
-    if (Math.random() < 0.15) this.g.fx.glow.add({ x: u.x + (Math.random() - 0.5), y: u.y + 1, z: u.z + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.5, s0: 0.9, s1: 0.2, r: 4, g: 1.6, b: 0.4, a: 1, shape: 0 });
+    // tumble while airborne, settle on landing (on its side if it went far enough)
+    if (u.tumble) {
+      if (u.y > 0.01) { u.tumble.z += (u.roll || 0) * dt; u.tumble.x += (u.pitchV || 0) * dt; }
+      else { u.tumble.z = damp(u.tumble.z, Math.round(u.tumble.z / (Math.PI / 2)) * (Math.PI / 2) * 0 + clamp(u.tumble.z, -0.35, 0.35), 4, dt); u.tumble.x = damp(u.tumble.x, clamp(u.tumble.x, -0.15, 0.15), 4, dt); }
+    }
+    // it burns: flames low, a heavy column of smoke above
+    const fx = this.g.fx, burn = Math.min(1, u.wreck / 6);
+    if (Math.random() < 0.55 * burn) fx.smokePuff(u.x, u.y + 1.4, u.z, 1, { c: 0.05, a: 0.6, s0: 1.2, s1: 6, life: 3.2, vy: 3.2, spread: 1.2 });
+    for (let k = 0; k < 2; k++) if (Math.random() < 0.7 * burn) fx.glow.add({ x: u.x + (Math.random() - 0.5) * 1.4, y: u.y + 0.8 + Math.random() * 0.4, z: u.z + (Math.random() - 0.5) * 1.4,
+      vx: (Math.random() - 0.5) * 0.6, vy: 2 + Math.random() * 2, vz: (Math.random() - 0.5) * 0.6, life: 0.45 + Math.random() * 0.3, s0: 0.9 + Math.random() * 0.5, s1: 0.15,
+      r: 4.5, g: 1.7, b: 0.35, r1: 2, g1: 0.35, b1: 0.05, a: 1, shape: 0, drag: 0.6 });
     u.obj.position.set(u.x, u.y, u.z);
-    u.obj.rotation.z = damp(u.obj.rotation.z, 0.12, 2, dt);
+    if (u.tumble) { u.obj.rotation.order = "YXZ"; u.obj.rotation.set(u.tumble.x, u.yaw, u.tumble.z); }
+    else u.obj.rotation.z = damp(u.obj.rotation.z, 0.12, 2, dt);
     if (u.wreck <= 0) this.despawn(u);
   }
 

@@ -242,8 +242,28 @@ export class FX {
     scene.add(this.flame);
     // danger markers
     this.markers = [];
-    this.markerGeo = new THREE.RingGeometry(0.92, 1.0, 48, 1); this.markerGeo.rotateX(-Math.PI / 2);
-    this.markerFill = new THREE.CircleGeometry(1, 40); this.markerFill.rotateX(-Math.PI / 2);
+    // one quad per marker; the whole target is drawn in the shader, crisp at any size
+    this.markerGeo = new THREE.PlaneGeometry(2.3, 2.3); this.markerGeo.rotateX(-Math.PI / 2);
+    this.markerMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+      uniforms: { uK: { value: 0 }, uTime: U.time },
+      vertexShader: `varying vec2 vP; void main(){ vP = position.xz / 1.15; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `varying vec2 vP; uniform float uK; uniform float uTime;
+        float ring(float d, float r, float w){ float aa = fwidth(d) * 1.2; return 1.0 - smoothstep(w - aa, w + aa, abs(d - r)); }
+        void main(){
+          float d = length(vP), a = atan(vP.y, vP.x);
+          vec3 red = vec3(1.0, 0.12, 0.16);
+          float pulse = 0.65 + 0.35 * sin(uTime * 14.0 + uK * 10.0);
+          float c = ring(d, 0.86, 0.018) * pulse;                                  // outer edge
+          c += ring(d, 0.86 * (1.0 - uK) + 0.02, 0.012) * 0.9;                     // closing ring: when it lands
+          c += (1.0 - smoothstep(0.86 * uK - 0.02, 0.86 * uK, d)) * 0.18 * uK;     // filling danger
+          float tick = step(0.9, abs(cos(a * 2.0))) * step(0.7, d) * step(d, 0.8);  // four crosshair ticks
+          c += tick * 0.8;
+          c += (1.0 - smoothstep(0.0, 0.05, d)) * 0.8;                              // centre dot
+          c *= 1.0 - smoothstep(0.9, 0.95, d);
+          gl_FragColor = vec4(red * c * 1.6, c);
+        }`
+    });
     // debris
     this.debris = [];
     // explosion lights
@@ -283,9 +303,29 @@ export class FX {
       this.glow.add({ x, y: y + 0.5, z, vx: Math.cos(a) * Math.cos(e) * sp, vy: Math.sin(e) * sp + 2, vz: Math.sin(a) * Math.cos(e) * sp,
         life: 0.35 + Math.random() * 0.5, s0: 1.4 * size, s1: 0.4, r: 5, g: 2.4, b: 0.6, r1: 2.5, g1: 0.5, b1: 0.1, a: 1, drag: 3, grav: 2, shape: 0 });
     }
-    this.spark(x, y + 0.5, z, 24 * size);
-    this.smokePuff(x, y + 0.6, z, 12 * size, { s0: 1.6 * size, s1: 6 * size, life: 2.4, c: 0.12, a: 0.55, spread: 2 * size, vy: 2.5 });
-    this.glow.add({ x, y: y + 1, z, vx: 0, vy: 0, vz: 0, life: 0.22, s0: 9 * size, s1: 14 * size, r: 4, g: 2.6, b: 1.4, a: 1, shape: 0 });
+    this.spark(x, y + 0.5, z, 36 * size);
+    // fireball: big soft balls that swell, rise and cool
+    for (let k = 0; k < 10 * size * this.density; k++) {
+      const a = Math.random() * 6.28, r = Math.random() * 1.6 * size;
+      this.glow.add({ x: x + Math.cos(a) * r, y: y + 0.6 + Math.random() * size, z: z + Math.sin(a) * r, vx: Math.cos(a) * 3, vy: 3 + Math.random() * 4, vz: Math.sin(a) * 3,
+        life: 0.6 + Math.random() * 0.5, s0: 2.2 * size, s1: 4.2 * size, r: 4.2, g: 1.9, b: 0.5, r1: 1.2, g1: 0.25, b1: 0.05, a: 1, drag: 2.2, shape: 0 });
+    }
+    // smoke that rolls up out of it
+    this.smokePuff(x, y + 1.2, z, 18 * size, { s0: 2 * size, s1: 8 * size, life: 3.2, c: 0.07, a: 0.6, spread: 2.5 * size, vy: 4 });
+    this.smokePuff(x, y + 0.3, z, 8 * size, { s0: 1.5, s1: 5 * size, life: 2.2, c: 0.2, a: 0.35, spread: 4 * size, vy: 0.6 });
+    // the flash
+    this.glow.add({ x, y: y + 1, z, vx: 0, vy: 0, vz: 0, life: 0.18, s0: 12 * size, s1: 18 * size, r: 5, g: 3.6, b: 2.2, a: 1, shape: 0 });
+    // a ring of fire hugging the ground
+    for (let k = 0; k < 28 * this.density; k++) {
+      const a = (k / 28) * 6.28;
+      this.glow.add({ x, y: y + 0.3, z, vx: Math.cos(a) * 18 * size, vy: 0.4, vz: Math.sin(a) * 18 * size, life: 0.4, s0: 1.1 * size, s1: 0.2, r: 4, g: 1.6, b: 0.4, a: 1, drag: 4, shape: 0 });
+    }
+    // burning bits arcing out
+    for (let k = 0; k < 8 * size * this.density; k++) {
+      const a = Math.random() * 6.28, sp = 6 + Math.random() * 10;
+      this.glow.add({ x, y: y + 1, z, vx: Math.cos(a) * sp, vy: 6 + Math.random() * 8, vz: Math.sin(a) * sp, life: 1 + Math.random() * 0.6, s0: 0.35, s1: 0.1,
+        r: 4, g: 1.8, b: 0.5, a: 1, grav: 16, drag: 0.4, shape: 0, floor: 0.05 });
+    }
     // a light that flares and dies
     const k = this.lightT[0] < this.lightT[1] ? 0 : 1;
     this.lights[k].position.set(x, y + 2, z); this.lightT[k] = 0.5; this.lights[k].userData.peak = 220 * size;
@@ -377,10 +417,10 @@ export class FX {
     }
   }
   marker(x, z, r, t, y = 0) {
-    const ring = new THREE.Mesh(this.markerGeo, new THREE.MeshBasicMaterial({ color: 0xff2a3a, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-    const fill = new THREE.Mesh(this.markerFill, new THREE.MeshBasicMaterial({ color: 0xff2a3a, transparent: true, opacity: 0.15, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-    for (const m of [ring, fill]) { m.position.set(x, y + 0.06, z); m.scale.setScalar(r); this.scene.add(m); }
-    const mk = { ring, fill, t, max: t, r, x, z };
+    const mat = this.markerMat.clone(); mat.uniforms.uTime = U.time;
+    const ring = new THREE.Mesh(this.markerGeo, mat);
+    ring.position.set(x, y + 0.06, z); ring.scale.setScalar(r); ring.renderOrder = 2; this.scene.add(ring);
+    const mk = { ring, t, max: t, r, x, z };
     this.markers.push(mk);
     return mk;
   }
@@ -443,11 +483,8 @@ export class FX {
     // markers
     this.markers = this.markers.filter(mk => {
       mk.t -= dt;
-      const k = 1 - mk.t / mk.max, pulse = 0.6 + 0.4 * Math.sin(k * 40);
-      mk.ring.material.opacity = pulse;
-      mk.fill.material.opacity = 0.1 + 0.25 * k;
-      mk.fill.scale.setScalar(mk.r * k);
-      if (mk.t <= 0) { this.scene.remove(mk.ring); this.scene.remove(mk.fill); mk.ring.material.dispose(); mk.fill.material.dispose(); return false; }
+      mk.ring.material.uniforms.uK.value = Math.min(1, 1 - mk.t / mk.max);
+      if (mk.t <= 0) { this.scene.remove(mk.ring); mk.ring.material.dispose(); return false; }
       return true;
     });
 
