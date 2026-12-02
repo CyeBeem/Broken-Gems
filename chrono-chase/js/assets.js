@@ -159,6 +159,8 @@ export async function playerCar(mats) {
     if (o.name === "rocket") h.rocket = o;
     if (o.name === "body") h.body = o;
   });
+  scene.updateMatrixWorld(true);
+  if (h.body) for (const p of h.popups) h.body.attach(p);
   return h;
 }
 

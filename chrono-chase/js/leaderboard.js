@@ -37,5 +37,5 @@ export async function submitScore(entry) {
 }
 
 export function cleanName(s) {
-  return String(s || "").replace(/[^A-Za-z0-9 _\-.]/g, "").trim().slice(0, 16);
+  return String(s || "").toUpperCase().replace(/[^A-Z0-9 _\-.]/g, "").trim().slice(0, 16);
 }

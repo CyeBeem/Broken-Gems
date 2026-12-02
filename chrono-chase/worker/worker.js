@@ -35,7 +35,7 @@ export default {
     if (req.method === "POST" && url.pathname === "/submit") {
       let b;
       try { b = await req.json(); } catch (e) { return json({ error: "bad request" }, 400); }
-      const name = String(b.name || "").trim();
+      const name = String(b.name || "").trim().toUpperCase();
       const score = Math.floor(Number(b.score)), stars = Math.floor(Number(b.stars)), time = Math.floor(Number(b.time)), dist = Math.floor(Number(b.dist) || 0);
       if (!NAME.test(name) || BLOCK.test(name)) return json({ error: "pick another name" }, 400);
       if (![score, stars, time].every(Number.isFinite) || score < 0 || stars < 0 || stars > 60 || time < 0 || time > 86400)

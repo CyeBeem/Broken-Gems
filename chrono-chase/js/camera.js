@@ -37,8 +37,10 @@ export class ChaseCam {
     // the camera rides on an offset from the car, smoothed -- so it never
     // falls behind at speed, but still swings and floats
     const kh = 1 - Math.exp(-9 * dt), kv = 1 - Math.exp(-5 * dt);
-    this.off.x += (-Math.sin(this.yaw) * dist - this.off.x) * kh;
-    this.off.z += (-Math.cos(this.yaw) * dist - this.off.z) * kh;
+    const vyaw = this.yaw + (ctx.back ? Math.PI : 0);
+    if (!!ctx.back !== !!this.wasBack) { this.wasBack = !!ctx.back; this.off.x = -Math.sin(vyaw) * dist; this.off.z = -Math.cos(vyaw) * dist; }
+    this.off.x += (-Math.sin(vyaw) * dist - this.off.x) * kh;
+    this.off.z += (-Math.cos(vyaw) * dist - this.off.z) * kh;
     this.off.y += (height - this.off.y) * kh;
     this.cy += (s.y * 0.85 - this.cy) * kv;
     const want = new THREE.Vector3(s.x + this.off.x, this.cy + this.off.y, s.z + this.off.z);
@@ -46,7 +48,7 @@ export class ChaseCam {
     const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);
     this.lastSpeed = speed;
     this.accLag = damp(this.accLag || 0, clamp(acc * 0.06, -1.2, 1.5), 3, dt);
-    want.x -= Math.sin(this.yaw) * this.accLag; want.z -= Math.cos(this.yaw) * this.accLag;
+    want.x -= Math.sin(vyaw) * this.accLag; want.z -= Math.cos(vyaw) * this.accLag;
 
     // keep the camera out of buildings: walk it in toward the car until clear
     if (ctx.city) {
@@ -60,9 +62,9 @@ export class ChaseCam {
     this.pos.copy(want).add(this.lag);
 
     const lookAhead = 3.5 + speed * 0.06;
-    this.look.set(s.x + Math.sin(this.yaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(this.yaw) * lookAhead + this.lag.z);
+    this.look.set(s.x + Math.sin(vyaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(vyaw) * lookAhead + this.lag.z);
 
-    this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 9 + (ctx.warpKick || 0) * 18, 4, dt);
+    this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 9 + (ctx.warpKick || 0) * 34, 4, dt);
     this.cam.fov = this.fov;
 
     this.shakeAmt = damp(this.shakeAmt, 0, 5, dt);

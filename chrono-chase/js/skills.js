@@ -33,6 +33,7 @@ export class Skills {
     const k = ch.findIndex(c => c >= 1);
     // spend the ready charge nearest the front, then sort so refills run in order
     ch[k] = 0;
+    this.sinceUse = 0;
     ch.sort((a, b) => b - a);
   }
 
@@ -52,7 +53,9 @@ export class Skills {
       ch.sort((a, b) => b - a);
     }
     // regen only fills the blue part
-    if (this.energy < 100) this.energy = Math.min(100, this.energy + SKILLS.regenPerSec * dt);
+    this.sinceUse = (this.sinceUse ?? 9) + dt;
+    if (this.boost || this.rocket) this.sinceUse = 0;
+    if (this.energy < 100 && this.sinceUse >= 2) this.energy = Math.min(100, this.energy + SKILLS.regenPerSec * dt);
     // drains, in tenth-second ticks
     this.tick += dt;
     const wantBoost = ctl.boost && ctl.throttle > 0, wantRocket = ctl.rocket;

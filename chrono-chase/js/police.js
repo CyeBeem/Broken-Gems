@@ -116,7 +116,7 @@ export class Police {
       hp: def.hp, maxHp: def.hp, mode: opts.mode || (this.r() < 0.4 ? "intercept" : "chase"), wp: null,
       phase: mat.userData.phase.value, lights: POLICE_LIGHTS.has(type), fireT: 2 + this.r() * 2, wreck: 0, spin: 0,
       jukeCd: 0, nearCd: 0, closeT: 0, parked: !!opts.parked, age: 0, warpT: 6 + this.r() * 4,
-      len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hover: def.role === "hover" || def.role === "chrono"
+      len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono"
     };
     u.rad = Math.max(1.0, u.wid * 0.55);
     if (!air && !u.parked) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }

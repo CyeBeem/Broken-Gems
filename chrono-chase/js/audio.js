@@ -283,12 +283,14 @@ export class Audio {
   }
 
   /* Stopped time. rewind = the tape-run-backwards version. */
-  timeStop(rewind, freeze = 0.42) {
+  timeStop(rewind, freeze = 0.42, instant = false) {
     if (!this.ok) return;
     const c = this.ctx, t = c.currentTime, o = this.out();
     const send = c.createGain(); send.gain.value = 0.9; send.connect(this.verbSend);
-    const hit = t + 0.22;
+    const hit = t + (instant ? 0.0 : 0.22);
+    if (instant) freeze = 0.14;
     // 1. reversed swell into the hit
+    if (!instant) {
     const n = this.noise(false), b = c.createBiquadFilter(), g = c.createGain();
     b.type = "lowpass"; b.frequency.setValueAtTime(200, t); b.frequency.exponentialRampToValueAtTime(7000, hit);
     g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.55, hit - 0.005); g.gain.exponentialRampToValueAtTime(0.0001, hit + 0.03);
@@ -298,6 +300,7 @@ export class Audio {
     else { rise.frequency.setValueAtTime(70, t); rise.frequency.exponentialRampToValueAtTime(520, hit); }
     rg.gain.setValueAtTime(0.0001, t); rg.gain.exponentialRampToValueAtTime(rewind ? 0.12 : 0.18, hit - 0.01); rg.gain.exponentialRampToValueAtTime(0.0001, hit + 0.02);
     rise.connect(rg).connect(o); rise.start(t); rise.stop(hit + 0.05);
+    }
     // 2. the hit: a sub drop and a metal ring
     const sub = c.createOscillator(), sg = c.createGain();
     sub.frequency.setValueAtTime(78, hit); sub.frequency.exponentialRampToValueAtTime(27, hit + 0.9);
@@ -310,7 +313,7 @@ export class Audio {
       m.connect(mg); mg.connect(o); mg.connect(send); m.start(hit); m.stop(hit + d + 0.05);
     }
     // 3. the stopped clock
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < (instant ? 0 : 3); k++) {
       const at = hit + 0.09 + k * (freeze / 3.2), s = this.noise(false), f = c.createBiquadFilter(), tg = c.createGain();
       f.type = "bandpass"; f.frequency.value = k % 2 ? 3200 : 2600; f.Q.value = 8;
       tg.gain.setValueAtTime(0.0001, at); tg.gain.exponentialRampToValueAtTime(0.35, at + 0.002); tg.gain.exponentialRampToValueAtTime(0.0001, at + 0.04);

@@ -1,7 +1,7 @@
 /* Keyboard and gamepad. Exposes analog-ish axes plus edge-triggered taps. */
 
 const GAME_KEYS = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-  "Space", "ShiftLeft", "ShiftRight", "KeyQ", "KeyE", "Escape", "KeyP", "KeyM", "Tab"]);
+  "Space", "ShiftLeft", "ShiftRight", "KeyQ", "KeyE", "Escape", "KeyP", "KeyM", "Tab", "AltLeft", "AltRight"]);
 
 export class Input {
   constructor() {
@@ -15,7 +15,7 @@ export class Input {
       if (!this.down.has(e.code)) this.tapped.add(e.code);
       this.down.add(e.code);
     }, { passive: false });
-    addEventListener("keyup", e => { this.down.delete(e.code); });
+    addEventListener("keyup", e => { this.down.delete(e.code); if (e.code.startsWith("Alt")) e.preventDefault(); });
     addEventListener("blur", () => this.down.clear());
     this.padPrev = {};
   }
@@ -33,6 +33,7 @@ export class Input {
     this.rewind = this.tap("KeyE");
     this.pause = this.tap("Escape", "KeyP");
     this.mute = this.tap("KeyM");
+    this.back = this.has("AltLeft", "AltRight");
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {

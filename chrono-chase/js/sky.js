@@ -37,7 +37,8 @@ export function makeSky(scene) {
         // stars, sparse and dim through the haze
         vec2 sp = vec2(az * 900.0, y * 300.0);
         float st = step(0.9965, h2(floor(sp))) * smoothstep(0.12, 0.6, y);
-        col += st * (0.5 + 0.5 * sin(uTime * 2.0 + h2(floor(sp)) * 40.0)) * 0.6;
+        float sh = h2(floor(sp) + 7.3), tw = step(0.55, sh) * (0.5 + 0.5 * sin(uTime * (0.7 + sh * 3.1) + h2(floor(sp)) * 40.0));
+        col += st * mix(0.75, tw, step(0.55, sh)) * 0.6;
         // slow cloud deck lit from below
         float cl = sin(az * 40.0 + uTime * 0.01) * sin(az * 17.0 - uTime * 0.007) * 0.5 + 0.5;
         col += vec3(0.25, 0.08, 0.2) * cl * smoothstep(0.1, 0.22, y) * (1.0 - smoothstep(0.22, 0.45, y)) * 0.18;
@@ -89,16 +90,16 @@ export function makeRain(scene, count) {
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("aEnd", new THREE.BufferAttribute(seed, 1));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uTime: U.time, uCam: { value: new THREE.Vector3() }, uVel: { value: new THREE.Vector3() } },
+    uniforms: { uTime: { value: 0 }, uRate: { value: 1 }, uCam: { value: new THREE.Vector3() }, uVel: { value: new THREE.Vector3() } },
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
     vertexShader: `
-      attribute float aEnd; uniform float uTime; uniform vec3 uCam; uniform vec3 uVel; varying float vA;
+      attribute float aEnd; uniform float uTime; uniform float uRate; uniform vec3 uCam; uniform vec3 uVel; varying float vA;
       void main(){
         vec3 p = position;
         p.y = mod(p.y - uTime * 22.0, 40.0) - 12.0;
         p.xz = mod(p.xz - uCam.xz + 40.0, 80.0) - 40.0;
         // streak length follows fall speed plus how fast we are moving through it
-        p -= (vec3(0.0, -22.0, 0.0) - uVel) * 0.016 * aEnd;
+        p -= (vec3(0.0, -22.0, 0.0) - uVel) * 0.016 * uRate * aEnd;
         vA = 1.0 - aEnd * 0.8;
         vec3 wp = vec3(p.x + uCam.x, p.y + uCam.y, p.z + uCam.z);
         gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);

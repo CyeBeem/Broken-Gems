@@ -56,7 +56,7 @@ const moon = new THREE.DirectionalLight(0x8ea4ff, 0.35); moon.position.set(-40, 
 
 const bootMsg = t => { const b = $("bootTxt"); if (b) b.textContent = t; };
 bootMsg("BUILDING THE CITY");
-makeSky(scene);
+const sky = makeSky(scene);
 const rain = makeRain(scene, quality === "low" ? 900 : 2200);
 const city = new City(scene, 1337, quality);
 await city.init(renderer);
@@ -299,7 +299,7 @@ function copContacts(c) {
     if (d < 90) near++;
     if (d < 10) close++;
     // ── collision: two capsules, each as a pair of circles ──
-    if (d < u.len * 0.5 + 4 && Math.abs((u.y || 0) - c.y) < 2) {
+    if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 && c.y + 1.2 > (u.y || 0)) {
       const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
       let hitV = 0;
       for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
@@ -373,14 +373,16 @@ function useSkill(kind) {
   if (!res) return;
   const pink = kind === "rewind";
   if (pink && G.runTime - G.lastDanger < 1.6) G.missions.bump("rewind");
-  G.stop = { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) };
+  G.stop = pink ? { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) }
+               : { kind, t: 0, len: 0.5, hit: 0, res, landed: false, from: copyCar(G.car), instant: true };
   fx.mirage(pink ? res.path : [{ x: G.car.x, y: G.car.y, z: G.car.z, yaw: G.car.yaw }, ...res.path], pink);
-  audio.timeStop(pink, SKILLS.freeze);
+  audio.timeStop(pink, SKILLS.freeze, !pink);
   tile.classList.remove("fire"); void tile.offsetWidth; tile.classList.add("fire");
   G.stats[kind] = (G.stats[kind] || 0) + 1;
 }
 /* World time scale during a stop: ease down into the hit, hang, ease out. */
 function stopScale(st) {
+  if (st.instant) return 1;
   if (st.t < st.hit) return 1 - smooth(0, st.hit, st.t);
   if (st.t < st.hit + SKILLS.freeze) return 0;
   return smooth(st.hit + SKILLS.freeze, st.len, st.t);
@@ -538,7 +540,7 @@ function frame(dtReal) {
     cam.cam.rotateY(0.16);          // the car sits right of centre, the title on the left
     camera = cam.cam;
   } else {
-    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0 });
+    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, boost: G.skills.boost, warpKick: G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0, back: input.back });
   }
   fx.update(dtReal * ts, camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
@@ -546,6 +548,11 @@ function frame(dtReal) {
     G.boostFx = (G.boostFx || 0) + dtReal;
     if (G.boostFx > 0.06) { G.boostFx = 0; fx.lightning(c, U.time.value, 1); if (audio.ok && Math.random() < 0.25) audio.crackle(0.08); }
   }
+  sky.position.copy(camera.position);
+  // rain hangs in the air during Surge and stopped time
+  const rainRate = G.skills.boost ? 0.12 : G.stop ? 0.3 : 1;
+  rain.material.uniforms.uRate.value += (rainRate - rain.material.uniforms.uRate.value) * Math.min(1, dtReal * 8);
+  rain.material.uniforms.uTime.value += dtReal * rain.material.uniforms.uRate.value;
   rain.material.uniforms.uCam.value.copy(camera.position);
   rain.material.uniforms.uVel.value.set(c.vx, c.vy, c.vz);
 
