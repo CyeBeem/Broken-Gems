@@ -93,7 +93,9 @@ export class Geo {
       for (const o of [a, b, c]) { n[o] += fx; n[o + 1] += fy; n[o + 2] += fz; }
     }
     for (let k = 0; k < n.length; k += 3) {
-      const l = Math.hypot(n[k], n[k + 1], n[k + 2]) || 1;
+      const l = Math.hypot(n[k], n[k + 1], n[k + 2]);
+      // a point where the faces cancel out (a lathe tip, a seam) keeps the normal it had
+      if (l < 1e-9) { if (Math.hypot(this.n[k], this.n[k + 1], this.n[k + 2]) < 1e-6) { this.n[k] = 0; this.n[k + 1] = 1; this.n[k + 2] = 0; } continue; }
       this.n[k] = n[k] / l; this.n[k + 1] = n[k + 1] / l; this.n[k + 2] = n[k + 2] / l;
     }
     return this;
@@ -393,7 +395,7 @@ export const MATS = {
   stripe_orange: { c: hex(0xE8601C), m: 0.05, r: 0.5 },
   cloth_dark:    { c: hex(0x22262E), m: 0.0, r: 0.95 },
   // emissive -- e is the glow colour, s its strength
-  head_light:    { c: hex(0xFFF6E0), m: 0, r: 0.2, e: hex(0xFFF1D6), s: 6 },
+  head_light:    { c: hex(0xFFF6E0), m: 0, r: 0.2, e: hex(0xFFF1D6), s: 2.4 },
   tail_light:    { c: hex(0x5A0006), m: 0, r: 0.3, e: hex(0xFF1020), s: 4 },
   signal_amber:  { c: hex(0x5A3000), m: 0, r: 0.3, e: hex(0xFF9A1A), s: 3 },
   lightbar_red:  { c: hex(0x400008), m: 0, r: 0.3, e: hex(0xFF1030), s: 8 },
@@ -455,7 +457,12 @@ export function writeGLB(file, root) {
         /* normals as signed bytes, padded to 4 per vertex: a quarter of the
            size of floats and indistinguishable on screen */
         const q = new Int8Array(g.vcount * 4);
-        for (let k = 0; k < g.vcount; k++) for (let a = 0; a < 3; a++) q[k * 4 + a] = Math.max(-127, Math.min(127, Math.round(nrm[k * 3 + a] * 127)));
+        for (let k = 0; k < g.vcount; k++) {
+          let x = nrm[k * 3], y = nrm[k * 3 + 1], z = nrm[k * 3 + 2], l = Math.hypot(x, y, z);
+          // never ship a zero-length normal: it turns into NaN light and a white blot on screen
+          if (!(l > 1e-6)) { x = 0; y = 1; z = 0; l = 1; }
+          q[k * 4] = Math.round(x / l * 127); q[k * 4 + 1] = Math.round(y / l * 127); q[k * 4 + 2] = Math.round(z / l * 127);
+        }
         const nv = pushView(q, 34962); json.bufferViews[nv].byteStride = 4;
         json.accessors.push({ bufferView: nv, componentType: 5120, normalized: true, count: g.vcount, type: "VEC3" });
         const na = json.accessors.length - 1;

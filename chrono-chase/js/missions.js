@@ -21,8 +21,24 @@ export class Missions {
   bump(id, amount = 1, set = false) {
     for (const m of this.active) {
       if (m.id !== id || m.complete) continue;
+      const before = m.have;
       m.have = set ? Math.max(m.have, amount) : m.have + amount;
+      if (m.have > before + 1e-6) m.idle = 0;
       if (m.have >= m.n) this.complete(m);
+    }
+  }
+  /* A mission nobody has touched for 75 s gets swapped, so none can strand you. */
+  tick(dt) {
+    for (const m of this.active) {
+      if (m.complete) continue;
+      m.idle = (m.idle || 0) + dt;
+      if (m.idle > 75) {
+        this.active = this.active.filter(a => a !== m);
+        this.fill();
+        this.g.hud.missionsChanged();
+        this.g.say("NEW MISSION", "trick");
+        return;
+      }
     }
   }
   complete(m) {

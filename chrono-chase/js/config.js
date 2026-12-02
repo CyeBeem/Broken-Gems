@@ -106,7 +106,7 @@ export const MISSIONS = [
   { id: "takedown",  text: n => n > 1 ? `Take down ${n} units` : "Take down a unit", target: s => 1 + Math.floor(s / 14), reward: [50, 70] },
   { id: "speed",     text: n => `Hit ${n} km/h`,                   target: s => 230 + Math.min(40, s),  reward: [30, 50] },
   { id: "hydrants",  text: n => `Burst ${n} hydrants`,             target: s => 2 + Math.floor(s / 18), reward: [35, 55] },
-  { id: "rewind",    text: n => `Rewind out of ${n} close calls`,  target: () => 2,                     reward: [40, 60], needsStars: 3 }
+  { id: "rewind",    text: n => `Rewind right after a hit (${n}x)`,  target: () => 2,                     reward: [40, 60], needsStars: 3 }
 ];
 
 export const SCORE = {

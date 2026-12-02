@@ -525,7 +525,7 @@ function step(dt) {
   const cc = copContacts(c);
   G.contacts = cc;
   propCollisions(c);
-  if (G.mode === "play") unstick(c, ctl, wdt, sp);
+  if (G.mode === "play") { unstick(c, ctl, wdt, sp); G.missions.tick(wdt); }
 
   if (G.mode === "play") {
     // heat: being chased warms things up
@@ -657,8 +657,10 @@ function frame(dtReal) {
     const r = on((t * 1.6) % 1), b = on((t * 1.6 + 0.5) % 1);
     l.color.setRGB(r ? 1 : 0.1, 0.08, b ? 1 : 0.1);
     // sits above the light bar, so it washes the road and the player, not its own flanks
-    l.intensity = (r || b) ? 26 : 2;
-    l.position.set(u.x, (u.y || 0) + (u.hgt || 1.6) + 1.2, u.z);
+    // placed out toward the player: it colours you and the road, and never burns out the cop itself
+    const dx = c.x - u.x, dz = c.z - u.z, d = Math.hypot(dx, dz) || 1, tk = Math.min(0.6, 4.5 / d);
+    l.intensity = (r || b) ? 16 : 1;
+    l.position.set(u.x + dx * tk, 2.2, u.z + dz * tk);
   });
   for (const s of G.sprays) fx.spray(s.x, s.z, Math.min(1, s.t));
 
