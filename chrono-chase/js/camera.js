@@ -7,7 +7,7 @@ import { clamp, lerp, damp, wrapAngle, smooth } from "./util.js";
 
 export class ChaseCam {
   constructor(aspect) {
-    this.cam = new THREE.PerspectiveCamera(66, aspect, 0.1, 2000);
+    this.cam = new THREE.PerspectiveCamera(66, aspect, 0.3, 2000);
     this.yaw = 0; this.pitchOff = 0; this.fov = 66; this.shakeAmt = 0;
     this.pos = new THREE.Vector3(0, 4, -8);
     this.look = new THREE.Vector3();

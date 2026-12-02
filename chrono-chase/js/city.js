@@ -164,7 +164,8 @@ export class City {
         if (!r.chance(0.75)) continue;
         const u = f.a + r.range(3, len - 3), blade = r.chance(0.55);
         const y = blade ? r.range(5, Math.min(b.h - 4, 18)) : r.range(4.6, 6.0);
-        const pos = f.nx ? { x: f.at + f.nx * (blade ? 1.3 : 0.06), z: u } : { x: u, z: f.at + f.nz * (blade ? 1.3 : 0.06) };
+        const off = blade ? 1.3 : 0.08 + (f.layer = (f.layer || 0) + 1) * 0.05;
+        const pos = f.nx ? { x: f.at + f.nx * off, z: u } : { x: u, z: f.at + f.nz * off };
         c.signs.push({ x: pos.x, y, z: pos.z, nx: f.nx, nz: f.nz, blade, w: blade ? 1.4 : r.range(3.5, 7), h: blade ? r.range(3.5, 6) : 1.5,
           art: r.int(0, 15), tint: r(), flick: r() });
       }
@@ -173,7 +174,7 @@ export class City {
         const w = Math.min(len - 6, r.range(14, 24)), h = w * r.range(0.5, 0.62);
         const y = r.range(12, Math.min(b.h - h / 2 - 4, 40));
         const u = f.a + len / 2;
-        const pos = f.nx ? { x: f.at + f.nx * 0.12, z: u } : { x: u, z: f.at + f.nz * 0.12 };
+        const pos = f.nx ? { x: f.at + f.nx * 0.5, z: u } : { x: u, z: f.at + f.nz * 0.5 };
         c.signs.push({ x: pos.x, y, z: pos.z, nx: f.nx, nz: f.nz, blade: false, w, h, art: r.int(0, 15), tint: r(), flick: r(), screen: true });
       }
     }
@@ -486,7 +487,7 @@ export class City {
             // its average glow -- otherwise it shimmers as you drive
             float dist = length(vWorld - cameraPosition);
             float px = max(aa.x, aa.y);
-            float far = max(smoothstep(140.0, 260.0, dist), smoothstep(0.12, 0.35, px));
+            float far = max(smoothstep(110.0, 220.0, dist), smoothstep(0.07, 0.22, px));
             wcol = mix(wcol, lc * litFrac * 0.7, far); wmask = mix(wmask, 0.6, far);
             // floor slabs and panel joints so the wall is not a void
             float slab = 1.0 - smoothstep(0.0, 0.06, abs(f.y - 0.04)) * 0.5;

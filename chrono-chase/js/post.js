@@ -100,6 +100,10 @@ export class Post {
     if (this.rtScene) this.rtScene.dispose();
     if (this.bloomRT) for (const b of this.bloomRT) { b.down.dispose(); b.up.dispose(); }
   }
+  setBloomLevels(n) {
+    if (n === this.levels) return;
+    this.levels = n; this.resize(this.w, this.h);
+  }
   setScale(s) {
     s = Math.max(0.5, Math.min(this.maxScale, s));
     if (Math.abs(s - this.scale) < 0.04) return;

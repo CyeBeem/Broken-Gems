@@ -549,7 +549,32 @@ function step(dt) {
 let acc = 0, last = performance.now();
 const FIXED = 1 / 60;
 const v3 = new THREE.Vector3();
-let perfT = 0, perfN = 0, perfSum = 0;
+let perfT = 0, perfN = 0, perfSum = 0, slowWin = 0, fastWin = 0;
+/* Cheapest losses first: resolution a touch, bloom depth and rain, then
+   more resolution, then draw distance, then resolution again. */
+const LADDER = [
+  { scale: 1.0, bloom: 5, rain: 1, radius: 3 },
+  { scale: 0.85, bloom: 5, rain: 1, radius: 3 },
+  { scale: 0.85, bloom: 3, rain: 0.5, radius: 3 },
+  { scale: 0.72, bloom: 3, rain: 0.5, radius: 3 },
+  { scale: 0.72, bloom: 3, rain: 0.4, radius: 2 },
+  { scale: 0.6, bloom: 3, rain: 0.3, radius: 2 },
+  { scale: 0.5, bloom: 2, rain: 0.25, radius: 2 }
+];
+const rainCount = rain.geometry.attributes.position.count;
+let gfx = quality === "high" ? 0 : quality === "medium" ? 2 : 4;
+function setGfx(level) {
+  gfx = level;
+  const L = LADDER[level];
+  post.maxScale = 1.0;
+  post.setScale(L.scale);
+  post.setBloomLevels(L.bloom);
+  rain.geometry.setDrawRange(0, Math.floor(rainCount * L.rain / 2) * 2);
+  if (city.loadRadius !== L.radius) { city.loadRadius = L.radius; city.center = null; }
+  scene.fog.density = L.radius < 3 ? 0.0068 : 0.0058;
+}
+setGfx(gfx);
+G.setGfx = setGfx;
 let menuAng = 0;
 
 function frame(dtReal) {
@@ -665,12 +690,14 @@ function frame(dtReal) {
   // autosave
   if (G.mode === "play") { G.saveT += dtReal; if (G.saveT > 2) { G.saveT = 0; saveNow(); } }
 
-  // dynamic resolution: hold the frame near 60 fps on slow machines
+  // adaptive graphics: step down only as far as this machine needs, and
+  // climb back up whenever there is headroom
   perfT += dtReal; perfN++; perfSum += dtReal;
   if (perfT > 1.5) {
     const avg = perfSum / perfN;
-    if (avg > 0.021) post.setScale(post.scale - 0.08);
-    else if (avg < 0.0135) post.setScale(post.scale + 0.04);
+    if (avg > 0.021) { slowWin++; fastWin = 0; } else if (avg < 0.0135) { fastWin++; slowWin = 0; } else { slowWin = 0; fastWin = 0; }
+    if (slowWin >= 2 && gfx < LADDER.length - 1) { setGfx(gfx + 1); slowWin = 0; }
+    if (fastWin >= 4 && gfx > 0) { setGfx(gfx - 1); fastWin = 0; }
     perfT = 0; perfN = 0; perfSum = 0;
   }
 }
