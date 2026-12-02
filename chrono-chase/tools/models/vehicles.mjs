@@ -425,11 +425,12 @@ function jeep() {
     [0.4, W, 0.45, 1.0, 0.04, 0.04, 0], [-1.6, W, 0.45, 1.0, 0.04, 0.04, 0], [r, W, 0.5, 1.0, 0.04, 0.04, 0]] }));
   archLiners(b, [1.3, -1.25], 0.42, 0.5, W);
   // windscreen: a thin frame round the glass, leaning back a little
-  const ws = X().rx(-0.18).t(0, 1.4, 0.55);
-  b.put("glass", box(1.5, 0.44, 0.015), ws);
-  b.put("metal_dark", box(1.62, 0.05, 0.05), X().t(0, 0.245, 0).rx(-0.18).t(0, 1.4, 0.55));
-  b.put("metal_dark", box(1.62, 0.05, 0.05), X().t(0, -0.245, 0).rx(-0.18).t(0, 1.4, 0.55));
-  for (const s of [-1, 1]) b.put("metal_dark", box(0.05, 0.54, 0.05), X().t(s * 0.785, 0, 0).rx(-0.18).t(0, 1.4, 0.55));
+  // windscreen folded down flat onto the bonnet, the way they run them
+  const fold = (ox, oy) => X().t(ox, oy + 0.27, 0).rx(1.42).t(0, 1.13, 0.62);
+  b.put("glass", box(1.5, 0.44, 0.015), fold(0, 0));
+  b.put("metal_dark", box(1.62, 0.05, 0.05), fold(0, 0.245));
+  b.put("metal_dark", box(1.62, 0.05, 0.05), fold(0, -0.245));
+  for (const s of [-1, 1]) b.put("metal_dark", box(0.05, 0.54, 0.05), fold(s * 0.785, 0));
   b.put("metal_dark", roundBox(1.75, 0.06, 0.06, 0.02, 1), X().t(0, 1.95, -0.6));             // roll bar
   for (const s of [-1, 1]) b.put("metal_dark", cylinder(0.03, 0.03, 0.95, 8), X().t(s * 0.85, 1.48, -0.6));
   b.put("interior", roundBox(0.5, 0.5, 0.45, 0.05, 2), X().t(0.42, 1.05, -0.1));
@@ -438,8 +439,8 @@ function jeep() {
   b.put("metal_dark", cylinder(0.2, 0.2, 0.24, 12), X().rx(PI / 2).t(0, 0.95, r - 0.13));
   headlamps(b, f + 0.01, 0.85, [0.6, -0.6], "round", 0.2, 0.09);
   taillamps(b, r - 0.01, 0.8, [0.75, -0.75], 0.1, 0.1);
-  b.put("lightbar_red", box(0.1, 0.06, 0.06), X().t(0.6, 1.47, 0.55));
-  b.put("lightbar_blue", box(0.1, 0.06, 0.06), X().t(-0.6, 1.47, 0.55));
+  b.put("lightbar_red", roundBox(0.16, 0.08, 0.1, 0.03, 1), X().t(0.45, 2.02, -0.6));
+  b.put("lightbar_blue", roundBox(0.16, 0.08, 0.1, 0.03, 1), X().t(-0.45, 2.02, -0.6));
   wheels(root, [1.3, -1.25], W - 0.22, 0.42, 0.3, { spokes: 5, rim: "metal_dark", brakes: false });
   root.extras = { kind: "ground", length: L, width: W, height: 1.95, wheelRadius: 0.42 };
   return root;
@@ -637,7 +638,8 @@ function mlrs() {
     { z: f - 0.25, pts: rrect(W * 0.98, 1.0, 1.7, 0.06, 0.1, 3) },
     { z: f + 0.05, pts: rrect(W * 0.94, 1.0, 1.55, 0.05, 0.08, 2) }
   ]));
-  rakedGlass(b, W * 0.8, 2.35, f - 0.6, 1.8, f - 0.48);
+  rakedGlass(b, W * 0.8, 2.42, f - 0.53, 1.8, f - 0.31);
+  b.put(P, roundBox(W, 1.5, 0.1, 0.05, 1), X().t(0, 1.75, f - 1.98));
   b.put(P, roundBox(W * 0.92, 0.5, 0.45, 0.05, 2), X().t(0, 0.8, f - 0.15));                 // bumper block
   for (const s of [-1, 1]) {
     b.put("glass", roundBox(0.02, 0.45, 0.6, 0.04, 1), X().t(s * (W / 2 - 0.003), 2.0, f - 1.2));
@@ -762,9 +764,11 @@ function gunship() {
   b.put(P, extrude([[0, 0], [3.5, 5.5], [5.5, 5.5], [5.0, 0]], 0.25), X().ry(PI / 2).t(0, 3.8, -11.5));
   b.put(P, box(12, 0.25, 2.4), X().t(0, 4.0, -11.3));
   for (const x of [-12, -6.5, 6.5, 12]) {
-    b.put(P, cylinder(0.75, 0.75, 4.0, 14), X().rx(PI / 2).t(x, 4.1, 3.4));
-    const pr = root.child("rotor_" + (x < 0 ? "L" : "R") + Math.abs(x), [x, 4.1, 5.5]);
-    for (let k = 0; k < 4; k++) pr.put("metal_dark", box(0.3, 4.2, 0.12), X().rz(k * PI / 2));
+    b.put("paint_gray", lathe([[0.001, -2.6], [0.45, -2.4], [0.78, -1.2], [0.8, 1.2], [0.7, 1.9], [0.5, 2.1]], 14), X().rx(PI / 2).t(x, 3.95, 3.4));
+    b.put("metal_dark", cylinder(0.55, 0.55, 0.06, 12), X().rx(PI / 2).t(x, 3.95, 5.52));
+    const pr = root.child("rotor_" + (x < 0 ? "L" : "R") + Math.abs(x), [x, 3.95, 5.62]);
+    pr.put("paint_gray", lathe([[0.001, 0.65], [0.25, 0.4], [0.38, 0.05], [0.38, 0]], 12), X().rx(PI / 2));
+    for (let k = 0; k < 4; k++) pr.put("metal_dark", roundBox(0.32, 2.1, 0.05, 0.02, 1), X().t(0, 1.15, 0).rx(0.35).rz(k * PI / 2 + PI / 4));
   }
   for (const z of [0, -3]) b.put("metal_dark", cylinder(0.18, 0.18, 1.6, 10), X().rz(PI / 2).t(-2.5, 1.6, z));
   b.put("emit_red", box(0.2, 0.2, 0.2), X().t(-18, 4.3, 2.0));
