@@ -213,6 +213,8 @@ function startCountdown() {
   $("count").classList.add("show");
 }
 function newRun() {
+  tipK = 0; tipT = 0; $("tip").classList.remove("show");
+  Prefs.set("tipsRuns", Prefs.get("tipsRuns", 0) + 1);
   audio.start(); music.start();
   RunSave.clear();
   freshRun();
@@ -548,6 +550,29 @@ function step(dt) {
     }
   }
   G.sprays = G.sprays.filter(s => (s.t -= wdt) > 0);
+  if (G.mode === "play" && !(G.stalled > 0) && G.hp < 40) {
+    const hx = c.x + Math.sin(c.yaw) * 1.4, hz = c.z + Math.cos(c.yaw) * 1.4, bad = G.hp < 20;
+    if (Math.random() < wdt * (bad ? 14 : 6)) fx.smokePuff(hx, c.y + 0.9, hz, 1, { c: bad ? 0.07 : 0.32, a: bad ? 0.5 : 0.28, s0: 0.4, s1: 2.6, life: 1.4, vy: 1.8, vx: -c.vx * 0.3, vz: -c.vz * 0.3 });
+    if (bad && Math.random() < wdt * 3) fx.spark(hx, c.y + 0.7, hz, 3);
+  }
+  tips(wdt);
+}
+
+/* ── first-run tips: one control at a time, timed to the run ──────────────── */
+const TIPS = [
+  [2, "Steer hard at speed and the car <b>drifts on its own</b>"],
+  [14, "<kbd>Q</kbd> Time Warp: jump one second ahead"],
+  [30, "<kbd>E</kbd> Rewind: back one second when it goes wrong"],
+  [46, "Hold <kbd>SHIFT</kbd> to Surge: faster car, slower cops"],
+  [62, "Hold <kbd>SPACE</kbd> for the rocket, steer in the air"],
+  [78, "Four seconds touching a cop car and you're <b>busted</b>"]
+];
+let tipK = 0, tipT = 0;
+function tips(dt) {
+  if (Prefs.get("tipsRuns", 0) > 2 || G.mode !== "play") return;
+  const el = $("tip");
+  if (tipT > 0) { tipT -= dt; if (tipT <= 0) el.classList.remove("show"); }
+  if (tipK < TIPS.length && G.runTime >= TIPS[tipK][0]) { el.innerHTML = TIPS[tipK][1]; el.classList.add("show"); tipT = 5; tipK++; }
 }
 
 /* ── per-frame ───────────────────────────────────────────────────────────── */
@@ -855,5 +880,14 @@ if (params.get("demo") && /^(localhost|127.0.0.1)$/.test(location.hostname)) {
     const lx = Math.round(c.x / P) * P, want = Math.atan2(lx - c.x, 25);
     return { steer: clamp(wrapAngle(want - c.yaw) * 2, -1, 1), throttle: 1, brake: 0, boost: !!params.get("boost"), rocket: false };
   };
+  const st = params.get("state");
+  if (st) setTimeout(() => {
+    if (st.includes("over")) G.skills.energy = 165;
+    if (st.includes("stall")) { G.hp = 0; G.stalled = 6.4; }
+    if (st.includes("bust")) { G.bust = 0.62; G.damage = () => {}; }
+    if (st.includes("low")) G.hp = 22;
+    if (st.includes("call")) { G.hud.callout("JUKED", "good", "PATROL CRUISER"); G.hud.callout("NEAR MISS", "trick"); }
+    if (st.includes("pause")) pause(true);
+  }, 5000);
   if (params.get("die")) setTimeout(() => { G.score = 48210; G.stats = { takedowns: 3, jukes: 5, nearMisses: 9, props: 41, drift: 812 }; G.mode = "play"; die("BUSTED"); G.deathT = 2; }, +params.get("die") * 1000);
 }

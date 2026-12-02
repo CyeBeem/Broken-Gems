@@ -86,7 +86,8 @@ export class HUD {
     const e = g.skills.energy;
     this.style("enBlue", "--v", (Math.min(e, 100) / 100).toFixed(3));
     this.style("enGold", "--v", (Math.max(0, e - 100) / 100).toFixed(3));
-    this.set("enNum", String(Math.floor(e)));
+    this.set("enNum", String(Math.min(100, Math.floor(e))));
+    this.set("enOver", e > 100 ? "+" + Math.floor(e - 100) : "");
     $("energy").classList.toggle("over", e > 100);
     $("energy").classList.toggle("drain", g.skills.boost || g.skills.rocket);
 

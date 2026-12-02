@@ -38,8 +38,8 @@ export const SKILLS = {
 
 /* Star tiers. Each tier is five stars; the sixty-star run is the whole game. */
 export const TIERS = [
-  { id: "white",   name: "White",   fill: "#F2F2F0", edge: "#BDBDB8" },
-  { id: "silver",  name: "Silver",  fill: "#9EA8B5", edge: "#59616C" },
+  { id: "white",   name: "White",   fill: "#FFFFFF", edge: "#C9C9C4" },
+  { id: "silver",  name: "Silver",  fill: "#D4DCE6", edge: "#7A8592" },
   { id: "ruby",    name: "Ruby",    fill: "#D8253F", edge: "#7A0C1D" },
   { id: "gold",    name: "Gold",    fill: "#E7B53A", edge: "#8A6312" },
   { id: "diamond", name: "Diamond", fill: "#9FE6FF", edge: "#3C8FB0" },

@@ -90,10 +90,14 @@ body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9
 .pink .pips i.on b { background: var(--pink); }
 
 #energy { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
-#energy .bar { width: 330px; height: 14px; }
+.en-bars { display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+#energy .bar.main-bar { width: 330px; height: 14px; }
+#energy .bar.over-bar { width: 330px; height: 5px; background: rgba(255, 200, 58, 0.12); opacity: 0; transition: opacity .25s; }
+#energy.over .bar.over-bar { opacity: 1; }
+#enOver { font: italic 800 16px/1 var(--num); color: var(--gold); font-style: italic; min-width: 3ch; }
 #energy .bar b { transform: scaleX(var(--v, 0)); }
 #enBlue { background: var(--cyan) !important; }
-#enGold { background: var(--gold) !important; z-index: 1; }
+#enGold { background: var(--gold) !important; }
 #energy .bar s { position: absolute; left: 15%; top: 0; bottom: 0; width: 2px; background: rgba(0, 0, 0, 0.5); }  /* one warp's worth */
 #enNum { font: italic 800 30px/1 var(--num); min-width: 2.4ch; text-align: right; font-variant-numeric: tabular-nums; }
 #energy.over #enNum { color: var(--gold); }
@@ -101,10 +105,11 @@ body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9
 @keyframes drain { 50% { filter: brightness(1.5); } }
 
 /* wanted */
-#wanted { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+#wanted { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 #stars { display: flex; gap: 6px; }
 .star { width: 46px; height: 46px; overflow: visible; }
-.star .s-back { fill: rgba(10, 9, 14, 0.55); stroke: rgba(255, 255, 255, 0.22); stroke-width: 1.2; stroke-linejoin: round; }
+.star .s-back { fill: rgba(10, 9, 14, 0.35); stroke: rgba(255, 255, 255, 0.3); stroke-width: 1.2; stroke-dasharray: 2.2 1.6; stroke-linejoin: round; }
+.star:not(.empty) .s-back { stroke: none; fill: rgba(0, 0, 0, 0.45); transform: translate(0.6px, 0.9px); }
 .star .s-fill { stroke-width: 1.4; stroke-linejoin: round; transition: fill .3s; }
 .star.empty .s-fill { fill: transparent; stroke: transparent; }
 .star.glow { filter: drop-shadow(0 0 5px var(--glow)) drop-shadow(0 0 12px var(--glow)); animation: shimmer 2.2s ease-in-out infinite; }
@@ -156,6 +161,9 @@ body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9
 @keyframes callIn { from { scale: 1.8; opacity: 0; } }
 
 /* busted */
+#tip { position: absolute; left: 50%; bottom: 13%; transform: translateX(-50%) skewX(var(--skew)); background: var(--ink); padding: 8px 18px; font: 600 14px var(--ui); letter-spacing: .05em; opacity: 0; transition: opacity .4s; white-space: nowrap; }
+#tip.show { opacity: 1; }
+#tip kbd { margin: 0 4px; }
 #busted { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; opacity: 0; transition: opacity .2s; }
 #busted.show { opacity: 1; }
 #busted span { font: italic 800 26px/1 var(--num); color: var(--red); letter-spacing: .14em; }
