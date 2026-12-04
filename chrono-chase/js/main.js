@@ -394,6 +394,7 @@ function copContacts(c) {
           cam.shake(Math.min(0.7, hitV / 40 + 0.15));
         }
         u.hitT = G.runTime;
+        if (!u.parked) u.recoil = 1.0;
         // ramming a car doesn't wreck it; a motorbike is another matter
         if (u.role === "moto" && hitV > 8) u.hp -= (hitV - 4) * 3;
       }
@@ -456,9 +457,7 @@ function sideHit(c, u, hitV) {
     }
     if (usp < 5) return;
     if (g === "pin") {
-      c.pinT = 1.6; c.vx *= 0.4; c.vz *= 0.4;
-      G.hud.callout("PINNED", "bad");
-      cam.shake(0.6);
+      pinHit(c, u);
     } else {
       const ty = (u.x - c.x) * (u.vz / usp) - (u.z - c.z) * (u.vx / usp);
       spinOut(c, -Math.sign(ty || 1) * 6.5, 1.1);
@@ -473,15 +472,33 @@ function sideHit(c, u, hitV) {
   const facing = ((c.x - u.x) * ufx + (c.z - u.z) * ufz) > 0;                       // we were in front of it: its nose hit us
   if (!across || !facing) return;
   if (Math.abs(along) < 0.75) {
-    c.pinT = 1.6;
+    pinHit(c, u);
     G.lastDanger = G.runTime;
-    G.hud.callout("PINNED", "bad");
-    cam.shake(0.6);
   } else {
     // torque about our centre from where it struck and which way it was going
     const ty = toNose.z * (u.vx / usp) - toNose.x * (u.vz / usp);
     spinOut(c, Math.max(-7, Math.min(7, ty * 2.4 + Math.sign(ty) * 2)), 1.0);
     G.lastDanger = G.runTime;
+  }
+}
+
+/* Dead-centre hit. You're only held there if something is behind you to be
+   held against -- a wall, another cop. In the open it's a hard slam that
+   kills your speed and shoves you sideways, and you can drive straight off. */
+function pinHit(c, u) {
+  let nx = c.x - u.x, nz = c.z - u.z;
+  const n = Math.hypot(nx, nz) || 1; nx /= n; nz /= n;
+  const bx = c.x + nx * 2.6, bz = c.z + nz * 2.6;
+  let backed = city.walls(bx, bz, 1.1).length > 0;
+  if (!backed) for (const o of G.police.units)
+    if (o !== u && !o.gone && !o.wreck && !AIR_ROLES.has(o.role) && Math.hypot(o.x - bx, o.z - bz) < 2.6) { backed = true; break; }
+  cam.shake(0.6);
+  if (backed) {
+    c.pinT = 1.6; c.vx *= 0.4; c.vz *= 0.4;
+    G.hud.callout("PINNED", "bad");
+  } else {
+    c.vx = c.vx * 0.45 + nx * 5; c.vz = c.vz * 0.45 + nz * 5;
+    G.hud.callout("SLAMMED", "bad");
   }
 }
 
@@ -511,9 +528,8 @@ function airContact(c, u) {
   G.lastDanger = G.runTime;
   if (D.goal === "pin") {
     // driven down onto the road and held there
-    c.vy = Math.min(c.vy, -16); c.vx *= 0.35; c.vz *= 0.35;
-    c.pinT = 1.8;
-    G.hud.callout("PINNED", "bad");
+    c.vy = Math.min(c.vy, -16);
+    pinHit(c, u);
   } else if (D.goal === "spin") {
     const ty = (u.x - c.x) * (u.vz) - (u.z - c.z) * (u.vx);
     spinOut(c, Math.sign(ty || 1) * 6.5, 1.1);

@@ -153,7 +153,7 @@ export class Police {
     // junction a few seconds up the road and pull out as the car arrives
     if (this.g.predictable && stars >= 1) {
       this.ambushT = (this.ambushT ?? 1) - dt;
-      if (this.ambushT <= 0) { this.ambush(p); this.ambushT = lerp(6, 2.8, clamp(stars / 30, 0, 1)); }
+      if (this.ambushT <= 0) { this.ambush(p); this.ambushT = lerp(12, 5.6, clamp(stars / 30, 0, 1)); }
     }
     // from 7 stars there is always a rocket helicopter overhead
     if (stars >= 7 && !this.g.camping) {
@@ -298,11 +298,29 @@ export class Police {
   // ── the frame ─────────────────────────────────────────────────────────────
   update(dt, cdt, p, stars) {
     this.record(p, dt);
-    const slow = Math.hypot(p.vx, p.vz) < 12;
+    // "slow" means stopped for a moment, not just knocked down to a crawl by a hit
+    this.slowT = Math.hypot(p.vx, p.vz) < 12 ? (this.slowT || 0) + dt : 0;
+    const slow = this.slowT > 1.2;
     const near = this.units.filter(u => !u.gone && !u.wreck && !u.parked && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 30)
       .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
-    for (const u of this.units) u.slot = -1;
-    if (slow) near.slice(0, 4).forEach((u, k) => { u.slot = k; });
+    // box slots stick to whoever took them, so units don't swap places and circle
+    const nearSet = new Set(near.slice(0, 6));
+    for (const u of this.units) if (!slow || !nearSet.has(u)) u.slot = -1;
+    if (slow) {
+      const taken = new Set(near.map(u => u.slot).filter(s => s >= 0));
+      for (const u of near) {
+        if (u.slot >= 0 || taken.size >= 4) continue;
+        // the free slot nearest this unit
+        let best = -1, bd = 1e9;
+        for (let k = 0; k < 4; k++) {
+          if (taken.has(k)) continue;
+          const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][k], r = k < 2 ? 1.6 : 4.2;
+          const d = Math.hypot(p.x + Math.sin(a) * r - u.x, p.z + Math.cos(a) * r - u.z);
+          if (d < bd) { bd = d; best = k; }
+        }
+        u.slot = best; taken.add(best);
+      }
+    }
     this.director(cdt, stars, p);
     this.airPlan(p, stars);
     const city = this.g.city;
@@ -432,14 +450,16 @@ export class Police {
   target(u, p) {
     const psp = Math.hypot(p.vx, p.vz);
     // a slow player gets surrounded: each unit takes a side
-    if (u.dist < 28 && psp < 12 && !u.parked) {
+    if (u.dist < 28 && psp < 12 && this.slowT > 1.2 && !u.parked) {
       // left, right, ahead, behind -- pushed in tight; extras go for the car itself
-      if (u.slot < 0) return { x: p.x, z: p.z, box: true };
-      const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][u.slot], r = u.slot < 2 ? 1.5 : 3.6;
+      // each slot is right up against the car without driving into it: closing
+      // every side is what traps you, not one cop leaning on the door
+      if (u.slot < 0) { const d = Math.max(0.1, u.dist); return { x: p.x + (u.x - p.x) / d * 7, z: p.z + (u.z - p.z) / d * 7, box: true }; }
+      const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][u.slot], r = u.slot < 2 ? 1.6 : 4.2;
       return { x: p.x + Math.sin(a) * r, z: p.z + Math.cos(a) * r, box: true };
     }
     // a driver holding a straight line is easy to read: units ahead commit to the cut-off
-    if (this.g.predictable && u.mode === "chase" && !u.parked && u.dist > 50 && ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > -20) u.mode = "intercept";
+    if (this.g.predictable && u.id % 2 === 0 && u.mode === "chase" && !u.parked && u.dist > 50 && ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > -20) u.mode = "intercept";
     if (u.mode === "intercept") {
       const c = this.cutoff(u, p);
       if (c) return c;
@@ -468,6 +488,11 @@ export class Police {
       rr.t -= dt;
       if (rr.t <= 0 && !u.air) { u.rampRun = null; u.mode = "chase"; }
       T = { x: u.x + rr.dx * 60, z: u.z + rr.dz * 60, ramp: true, v: rr.v };
+    }
+    if (!T && u.recoil > 0) {
+      u.recoil -= dt;
+      const d = Math.max(0.1, Math.hypot(u.x - p.x, u.z - p.z));
+      T = { x: u.x + (u.x - p.x) / d * 20, z: u.z + (u.z - p.z) / d * 20, recoil: true };
     }
     if (!T) T = this.target(u, p);
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
@@ -537,7 +562,7 @@ export class Police {
     const psp = Math.hypot(p.vx, p.vz);
     // brake in time to arrive at the player's speed rather than plough through
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
-    if (T.box) targetV = Math.min(top, Math.max(2.5, dT * 2.2), arrive);  // ease in, and keep leaning on the car
+    if (T.box) targetV = Math.min(top, Math.max(1.5, dT * 2.2), arrive);   // ease in and lean on the car, gently
     else if (T.cut) targetV = dT < 10 ? 0 : Math.min(top, Math.sqrt(2 * 18 * Math.max(0, dT - 4)) + 2);
     else if (T.lunge) targetV = Math.max(top, 58) * 1.3;
     else if (T.block) targetV = Math.min(Math.max(top, 58) * 1.3, Math.sqrt(2 * 40 * Math.max(0, dT - 1.5)));
@@ -546,7 +571,12 @@ export class Police {
     // ahead of the player on their road and facing them: stop across it
     const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
     if (!T.lunge && !T.cut && !T.block && !T.ramp && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
-    if (u.revT > 0) {
+    if (T.box && dT < 14 && Math.abs(err) > 1.7) {
+      // the spot is behind: back into it rather than drive a lap to turn round
+      targetV = -Math.min(7, dT * 1.6);
+      u.steer = damp(u.steer, -clamp(wrapAngle(err + Math.PI) * 2.4, -1, 1), 10, dt);
+      u.stuckT = 0; u.revT = 0;
+    } else if (u.revT > 0) {
       u.revT -= dt; targetV = -9;
       u.steer = damp(u.steer, -clamp(err * 2.4, -1, 1), 10, dt);      // back the nose round toward the target
     } else {
@@ -554,6 +584,7 @@ export class Police {
       if (u.stuckT > 1.0 || (Math.abs(err) > 2.3 && u.dist < 18 && !T.box)) { u.revT = 1.2; u.stuckT = 0; }
     }
     if (T.ramp) targetV = T.v;
+    if (T.recoil) targetV = Math.min(targetV, 5);
     if (u.air) targetV = vf;                                     // nothing to push against in the air
     const commit = T.lunge || T.block || T.ramp;
     if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * (commit ? LUNGE_ACC : 1) * dt);
@@ -785,11 +816,11 @@ export class Police {
     const T = this.airLeft(p);
     if (T < 0.9) return;
     const committed = this.units.find(u => u.cut && !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 160);
-    if (!committed && this.r() > Math.min(0.7, 0.35 + stars * 0.012)) return;
+    if (!committed && this.r() > Math.min(0.35, 0.175 + stars * 0.006)) return;
     const fast = this.fastestAir(stars);
     const ok = fast ? this.airDash(fast, p, T) : this.rampDash(p, T, stars);
     if (!ok) return;
-    this.airCd = this.histT + 5;
+    this.airCd = this.histT + 9;
     if (committed) { committed.cut = null; committed.lunging = false; committed.goal = null; committed.mode = "chase"; }
   }
   airDash(type, p, T) {
