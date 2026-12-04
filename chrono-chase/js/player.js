@@ -36,7 +36,8 @@ export function stepCar(s, c, dt, city) {
   if (s.onGround) {
     // ── drive ──
     let a = 0;
-    if (c.throttle > 0) {
+    const stunned = s.spinT > 0 || s.pinT > 0;
+    if (c.throttle > 0 && !stunned) {
       if (vf < -0.5) a = CAR.brake;
       else a = CAR.accel * (c.boost ? 1.7 : 1) * c.throttle * Math.max(0, 1 - Math.pow(Math.max(0, vf) / maxV, 2.2)) + (vf < 12 ? 4 : 0);
     }
@@ -55,7 +56,17 @@ export function stepCar(s, c, dt, city) {
     // ── yaw ──
     const yawMax = lerp(CAR.yawRateLow, CAR.yawRateHigh, smooth(10, 50, speed)) * smooth(0, 7, speed);
     const target = s.steer * yawMax * Math.sign(vf || 1) * (1 + s.drift * 0.5);
-    s.yawRate = damp(s.yawRate, target, 9, dt);
+    if (s.spinT > 0) {
+      // spun out: the car rotates on its own and slides; the wheel does little
+      s.spinT -= dt;
+      s.yawRate = damp(s.yawRate, target * 0.25, 1.4, dt);
+      s.drift = 1;
+    } else s.yawRate = damp(s.yawRate, target, 9, dt);
+    if (s.pinT > 0) {
+      // pinned against a cop: nowhere to go
+      s.pinT -= dt;
+      vf *= Math.exp(-7 * dt); vs *= Math.exp(-7 * dt);
+    }
 
     // ── lateral grip ──
     const grip = lerp(CAR.gripRoad, CAR.gripDrift, s.drift);

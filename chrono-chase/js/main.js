@@ -375,10 +375,16 @@ function copContacts(c) {
         }
       }
       if (touching) touch = true;
-      if (G.skills.boost && touching && !u.parked && u.def.hp < 5000) {
-        u.hp = 0;                                   // Surge: straight through them
-        cam.shake(0.5);
+      if (G.skills.boost && touching && u.def.hp < 5000) {
+        // Surging into a car wrecks it -- and spins you
+        u.hp = 0;
+        spinOut(c, (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 2), 0.9);
+        c.vx *= 0.6; c.vz *= 0.6;
+        if (!(u.hitT > G.runTime - 0.6)) G.damage(10, "crash");
+        u.hitT = G.runTime;
+        cam.shake(0.7);
       } else if (hitV > 3) {
+        if (!(u.hitT > G.runTime - 0.6)) sideHit(c, u, hitV);
         if (!(u.hitT > G.runTime - 0.6)) {
           G.damage(10, "crash");
           audio.crash(Math.min(1.3, hitV / 20 + 0.3), (c.x + u.x) / 2, (c.z + u.z) / 2);
@@ -386,8 +392,8 @@ function copContacts(c) {
           cam.shake(Math.min(0.7, hitV / 40 + 0.15));
         }
         u.hitT = G.runTime;
-        const mu = u.def.mass || 1;
-        if (hitV > 9) u.hp -= (hitV - 6) * 2.4 / Math.sqrt(mu);
+        // ramming a car doesn't wreck it; a motorbike is another matter
+        if (u.role === "moto" && hitV > 8) u.hp -= (hitV - 4) * 3;
       }
     }
     // ── near misses: came within a car's width at speed, never touched ──
@@ -423,6 +429,38 @@ function copContacts(c) {
   return { close, sirens, heliD, touch };
 }
 
+/* ── being hit ──────────────────────────────────────────────────────────── */
+function spinOut(c, rate, t) {
+  c.spinT = Math.max(c.spinT || 0, t);
+  c.yawRate += rate;
+  if (!(G.spunAt > G.runTime - 2)) { G.hud.callout("SPUN OUT", "bad"); G.spunAt = G.runTime; }
+  audio.ok && audio.crash(0.5, c.x, c.z);
+}
+/* A cop driving into your flank: dead centre pins you, anywhere else
+   turns you round. Head-on or from behind is just a knock. */
+function sideHit(c, u, hitV) {
+  const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw), fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+  const usp = Math.hypot(u.vx, u.vz);
+  if (usp < 7) return;
+  const across = Math.abs((u.vx / usp) * fx_ + (u.vz / usp) * fz) < 0.55;       // coming in at an angle, not along
+  const nose = { x: u.x + ufx * u.len * 0.5, z: u.z + ufz * u.len * 0.5 };
+  const toNose = { x: nose.x - c.x, z: nose.z - c.z };
+  const along = toNose.x * fx_ + toNose.z * fz;                                     // where on our car it landed
+  const facing = ((c.x - u.x) * ufx + (c.z - u.z) * ufz) > 0;                       // we were in front of it: its nose hit us
+  if (!across || !facing) return;
+  if (Math.abs(along) < 0.75) {
+    c.pinT = 1.6;
+    G.lastDanger = G.runTime;
+    G.hud.callout("PINNED", "bad");
+    cam.shake(0.6);
+  } else {
+    // torque about our centre from where it struck and which way it was going
+    const ty = toNose.z * (u.vx / usp) - toNose.x * (u.vz / usp);
+    spinOut(c, Math.max(-7, Math.min(7, ty * 2.4 + Math.sign(ty) * 2)), 1.0);
+    G.lastDanger = G.runTime;
+  }
+}
+
 /* ── time skills ─────────────────────────────────────────────────────────── */
 function useSkill(kind) {
   if (G.mode !== "play" || G.stop) return;
@@ -432,12 +470,25 @@ function useSkill(kind) {
   if (!res) return;
   const pink = kind === "rewind";
   if (pink && G.runTime - G.lastDanger < 1.6) G.missions.bump("rewind");
+  if (!pink) phaseThrough([{ x: G.car.x, z: G.car.z }, ...res.path]);
   G.stop = pink ? { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) }
                : { kind, t: 0, len: 0.5, hit: 0, res, landed: false, from: copyCar(G.car), instant: true };
   fx.mirage(pink ? res.path : [{ x: G.car.x, y: G.car.y, z: G.car.z, yaw: G.car.yaw }, ...res.path], pink);
   audio.timeStop(pink, SKILLS.freeze, !pink);
   tile.classList.remove("fire"); void tile.offsetWidth; tile.classList.add("fire");
   G.stats[kind] = (G.stats[kind] || 0) + 1;
+}
+function phaseThrough(path) {
+  let n = 0;
+  for (const u of G.police.units) {
+    if (u.gone || u.wreck || AIR_ROLES.has(u.role) || u.def.hp >= 5000) continue;
+    for (let k = 0; k < path.length - 1; k++) {
+      const a = path[k], b = path[k + 1], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((u.x - a.x) * dx + (u.z - a.z) * dz) / L2));
+      if (Math.hypot(a.x + dx * t - u.x, a.z + dz * t - u.z) < u.rad + 1.1) { u.hp = 0; n++; break; }
+    }
+  }
+  if (n) G.hud.callout(n > 1 ? "PHASED THROUGH x" + n : "PHASED THROUGH", "good");
 }
 /* World time scale during a stop: ease down into the hit, hang, ease out. */
 function stopScale(st) {
@@ -526,6 +577,14 @@ function step(dt) {
   G.contacts = cc;
   propCollisions(c);
   if (G.mode === "play") { unstick(c, ctl, wdt, sp); G.missions.tick(wdt); }
+  if (sp > 18) {
+    const hd = Math.atan2(c.vx, c.vz);
+    if (G.headRef === undefined || Math.abs(wrapAngle(hd - G.headRef)) > 0.45) { G.headRef = hd; G.straightT = 0; G.rbAsked = false; }
+    else G.straightT = (G.straightT || 0) + wdt;
+  } else G.straightT = Math.max(0, (G.straightT || 0) - wdt * 2);
+  G.predictable = (G.straightT || 0) > 5;
+  if ((G.straightT || 0) > 9 && !G.rbAsked && G.stars >= 2) { G.wantRoadblock = true; G.rbAsked = true; G.rbAt = G.straightT; }
+  if (G.rbAsked && (G.straightT || 0) > (G.rbAt || 0) + 12) { G.wantRoadblock = true; G.rbAt = G.straightT; }
 
   if (G.mode === "play") {
     // heat: being chased warms things up

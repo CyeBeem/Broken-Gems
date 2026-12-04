@@ -142,6 +142,12 @@ export class Police {
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
     this.bonusT = Math.max(0, (this.bonusT || 0) - dt);
     const wantGround = Math.min(38, 4 + Math.floor(stars * 1.0) + (this.bonusT > 0 ? 6 : 0));
+    // a predictable driver gets ambushed: units wait on the side streets of a
+    // junction a few seconds up the road and pull out as the car arrives
+    if (this.g.predictable && stars >= 1) {
+      this.ambushT = (this.ambushT ?? 1) - dt;
+      if (this.ambushT <= 0) { this.ambush(p); this.ambushT = lerp(6, 2.8, clamp(stars / 30, 0, 1)); }
+    }
     // from 7 stars there is always a rocket helicopter overhead
     if (stars >= 7 && !this.g.camping) {
       this.atkT = (this.atkT || 0) - dt;
@@ -352,12 +358,38 @@ export class Police {
     }
     return null;
   }
+  ambush(p) {
+    const city = this.g.city, sp = Math.hypot(p.vx, p.vz);
+    if (sp < 18) return;
+    const alongZ = Math.abs(p.vz) > Math.abs(p.vx);
+    if (alongZ ? !city.onRoadZ(p.x) : !city.onRoadX(p.z)) return;
+    const dir = Math.sign(alongZ ? p.vz : p.vx), run = alongZ ? p.z : p.x, line = city.roadLine(alongZ ? p.x : p.z);
+    // the first junction at least ~2.5 s away
+    let jr = (dir > 0 ? Math.floor(run / P) + 1 : Math.ceil(run / P) - 1) * P;
+    while ((jr - run) * dir < sp * 2.5) jr += dir * P;
+    const jx = alongZ ? line : jr, jz = alongZ ? jr : line;
+    const side = this.r() < 0.5 ? -1 : 1, wait = this.g.skills && this.g.skills.boost ? 14 : 24;
+    const sx = alongZ ? jx + side * wait : jx, sz = alongZ ? jz : jz + side * wait;
+    if (this.g.city.walls(sx, sz, 3).length) return;
+    const pool = this.rosterFor(this.g.stars, false).filter(([t]) => ["car", "hover", "chrono"].includes(UNITS[t].role));
+    const t = this.pick(pool.length ? pool : [["cruiser", 1]]);
+    const u = this.spawn(t, { x: sx, z: sz, yaw: Math.atan2(jx - sx, jz - sz) }, { mode: "intercept" });
+    if (!u) return;
+    u.vx = u.vz = 0; u.ambush = true;
+    u.cut = { x: jx, z: jz, alongZ }; u.cutT = 9;
+  }
   cutTarget(u, p) {
     const c = u.cut, sp = Math.hypot(p.vx, p.vz);
     const arrive = Math.hypot(c.x - p.x, c.z - p.z) / Math.max(sp, 1);
     const ahead = ((c.x - p.x) * p.vx + (c.z - p.z) * p.vz) > 0;
     if (!ahead) { u.cut = null; u.mode = "chase"; return null; }   // they went past it or turned off
     // the player is nearly there: lunge at where they'll be
+    if (u.ambush) {
+      // from a standstill: t = sqrt(2d / a); under Surge the police clock runs at half speed
+      const myArrive = Math.sqrt(2 * Math.hypot(c.x - u.x, c.z - u.z) / (u.def.accel * 1.3)) * (this.g.skills && this.g.skills.boost ? 2 : 1);
+      if (arrive > myArrive + 0.15) return { x: u.x, z: u.z, cut: true, arrive, hold: true };   // not yet
+      return { x: c.x, z: c.z, lunge: true };
+    }
     if (arrive < 0.9) return { x: p.x + p.vx * 0.35, z: p.z + p.vz * 0.35, lunge: true };
     // otherwise get to the junction and sit across it
     return { x: c.x, z: c.z, cut: true, arrive };
@@ -371,6 +403,8 @@ export class Police {
       const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][u.slot], r = u.slot < 2 ? 1.5 : 3.6;
       return { x: p.x + Math.sin(a) * r, z: p.z + Math.cos(a) * r, box: true };
     }
+    // a driver holding a straight line is easy to read: units ahead commit to the cut-off
+    if (this.g.predictable && u.mode === "chase" && !u.parked && u.dist > 50 && ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > -20) u.mode = "intercept";
     if (u.mode === "intercept") {
       const c = this.cutoff(u, p);
       if (c) return c;
@@ -468,7 +502,7 @@ export class Police {
     else targetV = Math.min(targetV, arrive * 1.15);
     // ahead of the player on their road and facing them: stop across it
     const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
-    if (ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
+    if (!T.lunge && !T.cut && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
     if (u.revT > 0) {
       u.revT -= dt; targetV = -9;
       u.steer = damp(u.steer, -clamp(err * 2.4, -1, 1), 10, dt);      // back the nose round toward the target
