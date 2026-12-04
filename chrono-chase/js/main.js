@@ -162,7 +162,7 @@ function freshRun() {
   const i = Math.floor(Math.random() * 40 - 20), j = Math.floor(Math.random() * 40 - 20);
   G.car = newCarState(i * P, (j + 0.5) * P - 20, 0);
   Object.assign(G, { stars: 1, heat: starHeat(1), score: 0, mult: 1 + SCORE.starMul, hp: CAR.hp, runTime: 0, distance: 0, bust: 0,
-    copsNear: 0, stop: null, sprays: [], stats: {}, camping: false, roofT: 0, offRoofT: 0, lastHurt: -9, lastDanger: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null });
+    copsNear: 0, stop: null, sprays: [], stats: {}, camping: false, roofT: 0, offRoofT: 0, lastHurt: -9, lastDanger: -9, spunAt: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null });
   document.body.classList.remove("arrest");
   G.skills.reset();
   G.missions.reset();
@@ -347,13 +347,15 @@ function copContacts(c) {
   for (const u of G.police.units) {
     if (u.gone) continue;
     const dx = u.x - c.x, dz = u.z - c.z, d = Math.hypot(dx, dz);
+    if (u.dash && !u.dash.hit && !u.wreck) airContact(c, u);
     if (AIR_ROLES.has(u.role)) { if ((u.role === "heli") && !u.wreck && (!heliD || d < heliD)) heliD = d; if (d < 120 && !u.wreck) near++; continue; }
     if (u.wreck) continue;
     if (u.lights && d < 160) sirens.push({ x: u.x, z: u.z, vx: u.vx, vz: u.vz, id: u.id, d });
     if (d < 90) near++;
     if (d < 10) close++;
     // ── collision: two capsules, each as a pair of circles ──
-    if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 && c.y + 1.2 > (u.y || 0)) {
+    const vt = u.rampRun ? 1.2 : 0;                    // a car jumping to meet you gets a little benefit of the doubt
+    if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 + vt && c.y + 1.2 + vt > (u.y || 0)) {
       const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
       let hitV = 0, touching = false;
       for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
@@ -383,7 +385,7 @@ function copContacts(c) {
         if (!(u.hitT > G.runTime - 0.6)) G.damage(10, "crash");
         u.hitT = G.runTime;
         cam.shake(0.7);
-      } else if (hitV > 3) {
+      } else if (hitV > 3 || touching && u.goal === "block" && u.cut && sp > 8) {
         if (!(u.hitT > G.runTime - 0.6)) sideHit(c, u, hitV);
         if (!(u.hitT > G.runTime - 0.6)) {
           G.damage(10, "crash");
@@ -441,6 +443,28 @@ function spinOut(c, rate, t) {
 function sideHit(c, u, hitV) {
   const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw), fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
   const usp = Math.hypot(u.vx, u.vz);
+  // an interceptor that came for one thing does that thing when it connects
+  if (u.goal && (u.lunging || u.rampRun || u.cut)) {
+    const g = u.goal;
+    u.goal = null; u.lunging = false; u.cut = null; u.mode = "chase";
+    G.lastDanger = G.runTime;
+    if (g === "block") {
+      c.vx *= 0.15; c.vz *= 0.15;
+      G.hud.callout("BLOCKED", "bad");
+      cam.shake(0.6);
+      return;
+    }
+    if (usp < 5) return;
+    if (g === "pin") {
+      c.pinT = 1.6; c.vx *= 0.4; c.vz *= 0.4;
+      G.hud.callout("PINNED", "bad");
+      cam.shake(0.6);
+    } else {
+      const ty = (u.x - c.x) * (u.vz / usp) - (u.z - c.z) * (u.vx / usp);
+      spinOut(c, -Math.sign(ty || 1) * 6.5, 1.1);
+    }
+    return;
+  }
   if (usp < 7) return;
   const across = Math.abs((u.vx / usp) * fx_ + (u.vz / usp) * fz) < 0.55;       // coming in at an angle, not along
   const nose = { x: u.x + ufx * u.len * 0.5, z: u.z + ufz * u.len * 0.5 };
@@ -459,6 +483,48 @@ function sideHit(c, u, hitV) {
     spinOut(c, Math.max(-7, Math.min(7, ty * 2.4 + Math.sign(ty) * 2)), 1.0);
     G.lastDanger = G.runTime;
   }
+}
+
+/* An aircraft dashing in to intercept: did it connect? Two spheres along
+   the car against one at the aircraft's body. */
+function airContact(c, u) {
+  const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+  const by = (u.y || 0) + (u.hgt || 1.6) * 0.5, ur = Math.min(2.2, u.rad || 1);
+  let hit = false;
+  for (const a of [1.2, -1.2]) if (Math.hypot(c.x + fx_ * a - u.x, c.y + 0.6 - by, c.z + fz * a - u.z) < 1.1 + ur) hit = true;
+  if (!hit) return;
+  const D = u.dash;
+  D.hit = true;
+  u.hitT = G.runTime;
+  const mx = (c.x + u.x) / 2, mz = (c.z + u.z) / 2;
+  fx.spark(mx, c.y + 0.8, mz, 26);
+  audio.crash(1.2, mx, mz);
+  cam.shake(0.8);
+  if (G.skills.boost) {
+    // Surging through it: it comes off worse, you still spin
+    u.hp = 0;
+    spinOut(c, (Math.random() < 0.5 ? -1 : 1) * 5, 0.9);
+    G.damage(10, "crash");
+    return;
+  }
+  G.damage(10, "crash");
+  G.lastDanger = G.runTime;
+  if (D.goal === "pin") {
+    // driven down onto the road and held there
+    c.vy = Math.min(c.vy, -16); c.vx *= 0.35; c.vz *= 0.35;
+    c.pinT = 1.8;
+    G.hud.callout("PINNED", "bad");
+  } else if (D.goal === "spin") {
+    const ty = (u.x - c.x) * (u.vz) - (u.z - c.z) * (u.vx);
+    spinOut(c, Math.sign(ty || 1) * 6.5, 1.1);
+    c.vx += u.vx * 0.12; c.vz += u.vz * 0.12;
+  } else {
+    // flew into the thing parked in the air ahead
+    c.vx *= 0.12; c.vz *= 0.12; c.vy = Math.min(c.vy, 0);
+    G.hud.callout("BLOCKED", "bad");
+  }
+  u.hp -= u.role === "drone" ? 99 : 25;
+  u.vx *= 0.3; u.vz *= 0.3;
 }
 
 /* ── time skills ─────────────────────────────────────────────────────────── */

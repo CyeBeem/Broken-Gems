@@ -8,7 +8,7 @@
    it falls out of the model rather than being scripted. */
 
 import * as THREE from "three";
-import { UNITS, AIR_ROLES, CITY } from "./config.js";
+import { UNITS, AIR_ROLES, CITY, CAR } from "./config.js";
 import { clamp, lerp, damp, wrapAngle, smooth, rng } from "./util.js";
 import { vehicleTemplate, instantiate } from "./assets.js";
 import { vaMaterial, vaMaterialFor } from "./materials.js";
@@ -18,6 +18,13 @@ const POLICE_LIGHTS = new Set(["cruiser", "interceptor", "suv", "pickup", "van",
   "swat", "armored", "ramtruck", "jeep", "hovercruiser", "chrono", "heli", "heavyheli", "drone"]);
 
 const _walls = [];
+/* An interception goes for one of three things, picked evenly:
+     block  get into the lane first and be the wall they hit
+     pin    T-bone the middle of the car and hold it there
+     spin   clip a front or back corner and turn it round */
+const GOALS = ["block", "pin", "spin"];
+const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
+const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
 export class Police {
   constructor(game) {
@@ -297,6 +304,7 @@ export class Police {
     for (const u of this.units) u.slot = -1;
     if (slow) near.slice(0, 4).forEach((u, k) => { u.slot = k; });
     this.director(cdt, stars, p);
+    this.airPlan(p, stars);
     const city = this.g.city;
     for (const u of this.units) {
       if (u.gone) continue;
@@ -305,6 +313,7 @@ export class Police {
       u.dist = dist;
       if (dist > 360 && u.role !== "jet" && u.role !== "gunship" && !u.wreck) { this.despawn(u); continue; }
       if (u.wreck) { this.wreckStep(u, cdt); continue; }
+      if (u.dash) { this.dashStep(u, cdt, p); if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u); continue; }
       switch (u.role) {
         case "heli": this.heliStep(u, cdt, p); break;
         case "drone": this.droneStep(u, cdt, p); break;
@@ -337,8 +346,8 @@ export class Police {
     const city = this.g.city, sp = Math.hypot(p.vx, p.vz);
     if (sp < 14) return null;
     u.cutT = (u.cutT || 0) - 1 / 60;
-    if (u.cut && u.cutT > 0) return this.cutTarget(u, p);
-    u.cutT = 0.5; u.cut = null;
+    if (u.cut && (u.cutT > 0 || u.lunging)) return this.cutTarget(u, p);
+    u.cutT = 0.5; u.cut = null; u.lunging = false; u.hitOff = undefined;
     const alongZ = Math.abs(p.vz) > Math.abs(p.vx);
     if (alongZ ? !city.onRoadZ(p.x) : !city.onRoadX(p.z)) return null;
     const dir = Math.sign(alongZ ? p.vz : p.vx);
@@ -354,7 +363,7 @@ export class Police {
       // coming up behind the player on their own road is not a cut-off
       const behindOnRoad = (alongZ ? Math.abs(u.x - line) < R : Math.abs(u.z - line) < R) && ((alongZ ? u.z - run : u.x - run) * dir < 0);
       if (behindOnRoad) return null;
-      if (tU < tP - 0.4) { u.cut = { x: jx, z: jz, tP, at: this.histT, alongZ }; return this.cutTarget(u, p); }
+      if (tU < tP - 0.4) { u.cut = { x: jx, z: jz, tP, at: this.histT, alongZ }; u.goal = u.goal || this.goal(); return this.cutTarget(u, p); }
     }
     return null;
   }
@@ -375,24 +384,50 @@ export class Police {
     const t = this.pick(pool.length ? pool : [["cruiser", 1]]);
     const u = this.spawn(t, { x: sx, z: sz, yaw: Math.atan2(jx - sx, jz - sz) }, { mode: "intercept" });
     if (!u) return;
-    u.vx = u.vz = 0; u.ambush = true;
+    u.vx = u.vz = 0; u.ambush = true; u.goal = this.goal();
     u.cut = { x: jx, z: jz, alongZ }; u.cutT = 9;
+  }
+  goal() { return GOALS[Math.min(2, Math.floor(this.r() * 3))]; }
+  /* Seconds to cover d metres from the current speed with the lunge's acceleration. */
+  dashTime(u, d) {
+    const a = u.def.accel * 1.3 * LUNGE_ACC, v0 = Math.max(0, u.vx * Math.sin(u.yaw) + u.vz * Math.cos(u.yaw));
+    const vmax = Math.max(Math.max(u.def.speed, 54.5), 58) * 1.3;
+    const tUp = Math.max(0, (vmax - v0) / a), dUp = v0 * tUp + 0.5 * a * tUp * tUp;
+    if (d > dUp) return tUp + (d - dUp) / vmax;                 // tops out on the way
+    return (-v0 + Math.sqrt(v0 * v0 + 2 * a * d)) / a;
   }
   cutTarget(u, p) {
     const c = u.cut, sp = Math.hypot(p.vx, p.vz);
     const arrive = Math.hypot(c.x - p.x, c.z - p.z) / Math.max(sp, 1);
     const ahead = ((c.x - p.x) * p.vx + (c.z - p.z) * p.vz) > 0;
-    if (!ahead) { u.cut = null; u.mode = "chase"; return null; }   // they went past it or turned off
-    // the player is nearly there: lunge at where they'll be
-    if (u.ambush) {
-      // from a standstill: t = sqrt(2d / a); under Surge the police clock runs at half speed
-      const myArrive = Math.sqrt(2 * Math.hypot(c.x - u.x, c.z - u.z) / (u.def.accel * 1.3)) * (this.g.skills && this.g.skills.boost ? 2 : 1);
-      if (arrive > myArrive + 0.15) return { x: u.x, z: u.z, cut: true, arrive, hold: true };   // not yet
-      return { x: c.x, z: c.z, lunge: true };
+    // they went past it or turned off -- or the lunge has run its course
+    if (!ahead && !u.lunging || u.lunging && (u.lungeT = (u.lungeT || 0) + 1 / 60) > 2.5) {
+      u.cut = null; u.lunging = false; u.lungeT = 0; u.hitOff = undefined; u.goal = null; u.mode = "chase"; return null;
     }
-    if (arrive < 0.9) return { x: p.x + p.vx * 0.35, z: p.z + p.vz * 0.35, lunge: true };
-    // otherwise get to the junction and sit across it
-    return { x: c.x, z: c.z, cut: true, arrive };
+    const goal = u.goal || "block";
+    if (!u.lunging) {
+      // a blocker waits in the lane; the others wait up the side street, to come in at the flank
+      const side = c.alongZ ? Math.sign(u.x - c.x || 1) : Math.sign(u.z - c.z || 1);
+      const hold = goal === "block" ? c : (c.alongZ ? { x: c.x + side * 18, z: c.z } : { x: c.x, z: c.z + side * 18 });
+      // go the moment the dash gets there in time (under Surge the police clock runs at half speed)
+      const myArrive = this.dashTime(u, Math.hypot(c.x - u.x, c.z - u.z)) * (this.g.skills && this.g.skills.boost ? 2 : 1);
+      const atHold = Math.hypot(hold.x - u.x, hold.z - u.z) < 12;
+      if (arrive > myArrive + (goal === "block" ? 0.7 : 0.05) || !atHold && !u.ambush && arrive > 1.6) {
+        return u.ambush ? { x: u.x, z: u.z, cut: true, hold: true, arrive } : { x: hold.x, z: hold.z, cut: true, arrive };
+      }
+      u.lunging = true; u.lungeT = 0;
+    }
+    // a blocker parks across whichever lane the car is actually in
+    if (goal === "block") return c.alongZ ? { x: p.x, z: c.z, block: true } : { x: c.x, z: p.z, block: true };
+    // pin: the middle of the car; spin: a front or back corner. Lead it.
+    if (u.hitOff === undefined) u.hitOff = goal === "pin" ? 0 : (this.r() < 0.5 ? -0.9 : 1.3);
+    // how long the dash takes, accelerating, to where the car will be by then
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    let t = 0;
+    // (it's the nose that lands, half a car before the centre gets there)
+    const reach = u.len * 0.5 + 0.9;
+    for (let k = 0; k < 4; k++) t = Math.min(1.5, this.dashTime(u, Math.max(0, Math.hypot(p.x + p.vx * t + fx * u.hitOff - u.x, p.z + p.vz * t + fz * u.hitOff - u.z) - reach)));
+    return { x: p.x + p.vx * t + fx * u.hitOff, z: p.z + p.vz * t + fz * u.hitOff, lunge: true };
   }
   target(u, p) {
     const psp = Math.hypot(p.vx, p.vz);
@@ -427,7 +462,14 @@ export class Police {
     let keepBack = 0;
     if (u.role === "artillery") keepBack = 95;
 
-    const T = this.target(u, p);
+    let T;
+    if (u.rampRun) {
+      const rr = u.rampRun;
+      rr.t -= dt;
+      if (rr.t <= 0 && !u.air) { u.rampRun = null; u.mode = "chase"; }
+      T = { x: u.x + rr.dx * 60, z: u.z + rr.dz * 60, ramp: true, v: rr.v };
+    }
+    if (!T) T = this.target(u, p);
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
     let aimX, aimZ;
     const sameZ = city.onRoadZ(u.x) && city.onRoadZ(T.x) && Math.abs(city.roadLine(u.x) - city.roadLine(T.x)) < 1;
@@ -480,7 +522,7 @@ export class Police {
       u.wp = null;
     }
     const err = wrapAngle(want - u.yaw);
-    u.steer = damp(u.steer, clamp(err * 2.4, -1, 1), 8, dt);
+    u.steer = u.air ? 0 : damp(u.steer, clamp(err * 2.4, -1, 1), 8, dt);
     const sp = Math.hypot(u.vx, u.vz);
     let vf = u.vx * fx + u.vz * fz, vs = u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw);
     // speed plan
@@ -497,12 +539,13 @@ export class Police {
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
     if (T.box) targetV = Math.min(top, Math.max(2.5, dT * 2.2), arrive);  // ease in, and keep leaning on the car
     else if (T.cut) targetV = dT < 10 ? 0 : Math.min(top, Math.sqrt(2 * 18 * Math.max(0, dT - 4)) + 2);
-    else if (T.lunge) targetV = top * 1.1;
+    else if (T.lunge) targetV = Math.max(top, 58) * 1.3;
+    else if (T.block) targetV = Math.min(Math.max(top, 58) * 1.3, Math.sqrt(2 * 40 * Math.max(0, dT - 1.5)));
     else if (u.dist < 30 && psp > 15 && Math.abs(err) < 0.4) targetV = top * 1.05;   // ram a moving car
     else targetV = Math.min(targetV, arrive * 1.15);
     // ahead of the player on their road and facing them: stop across it
     const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
-    if (!T.lunge && !T.cut && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
+    if (!T.lunge && !T.cut && !T.block && !T.ramp && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
     if (u.revT > 0) {
       u.revT -= dt; targetV = -9;
       u.steer = damp(u.steer, -clamp(err * 2.4, -1, 1), 10, dt);      // back the nose round toward the target
@@ -510,8 +553,11 @@ export class Police {
       u.stuckT = Math.abs(vf) < 1.2 && targetV > 3 ? (u.stuckT || 0) + dt : 0;
       if (u.stuckT > 1.0 || (Math.abs(err) > 2.3 && u.dist < 18 && !T.box)) { u.revT = 1.2; u.stuckT = 0; }
     }
-    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * dt);
-    else vf = Math.max(targetV, vf - 22 * dt);
+    if (T.ramp) targetV = T.v;
+    if (u.air) targetV = vf;                                     // nothing to push against in the air
+    const commit = T.lunge || T.block || T.ramp;
+    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * (commit ? LUNGE_ACC : 1) * dt);
+    else vf = Math.max(targetV, vf - (T.block ? 45 : 22) * dt);
     // yaw and grip, like the player's car but simpler
     const yawMax = lerp(2.2, 1.15, smooth(10, 50, sp)) * smooth(0, 6, sp);
     u.yawRate = damp(u.yawRate, u.steer * yawMax * Math.sign(vf || 1), 7, dt);
@@ -524,8 +570,17 @@ export class Police {
     if (u.hover) { u.y = 0.55 + Math.sin(u.age * 2.3 + u.id) * 0.12; }
     else {
       const g = city.groundAt(u.x, u.z);
-      if (u.y > g + 0.05) { u.vy -= 22 * dt; u.y += u.vy * dt; if (u.y < g) { u.y = g; u.vy = 0; } }
-      else { const prev = u.y; u.y = g; u.vy = (g - prev) / dt * 0.5; }
+      // a ramp taken fast throws a car, same as the player's (the heavy stuff just rolls over it)
+      let launch = false;
+      if (!u.air && (def.mass || 1) < 3) {              // was on the road (or ramp) last step
+        const ramp = city.rampAt(u.x, u.z);
+        const along = ramp ? (ramp.axis === "z" ? u.vz : u.vx) : 0, du = ramp ? (ramp.axis === "z" ? u.z - ramp.z : u.x - ramp.x) : 0;
+        if (ramp && du * along < 0 && Math.abs(along) > 4) u.rampV = Math.abs(along) * (ramp.H / (ramp.L / 2));
+        else if (u.rampV && ramp) { launch = true; u.vy = u.rampV * (u.rampRun ? u.rampRun.k : 1.1) + 2.5; u.y = Math.max(u.y, g) + 0.06; u.rampV = 0; }
+        else u.rampV = 0;
+      }
+      if (u.y > g + 0.05 || launch) { u.air = true; u.vy -= 22 * dt; u.y += u.vy * dt; if (u.y < g) { u.y = g; u.vy = 0; u.air = false; } }
+      else { const prev = u.y; u.y = g; u.vy = (g - prev) / dt * 0.5; u.air = false; }
     }
     // walls
     city.walls(u.x, u.z, u.len * 0.6 + 1, _walls);
@@ -697,6 +752,140 @@ export class Police {
     if (u.fireT <= 0) { this.shell(p.x + p.vx * 2.6, p.z + p.vz * 2.6, 2.6, 7, 30, u); u.fireT = lerp(4.5, 2.6, clamp((this.g.stars - 42) / 18, 0, 1)); }
     if (u.age > 45) this.despawn(u), (this.gunshipT = 25);
     this.pose(u, dt, 45);
+  }
+
+  // ── air interception ──────────────────────────────────────────────────────
+  /* The player's net vertical acceleration and how long they'll stay up. */
+  airAcc(p) { return CAR.rocketThrust * (p.spool || 0) - CAR.gravity; }
+  airLeft(p) {
+    const a = this.airAcc(p);
+    if (a >= 0) return 1.8;                                   // climbing on the rocket: plenty
+    const h = Math.max(0, p.y - this.g.city.groundAt(p.x, p.z));
+    return (p.vy + Math.sqrt(p.vy * p.vy + 2 * -a * h)) / -a;
+  }
+  predictAir(p, t) {
+    const a = this.airAcc(p);
+    return { x: p.x + p.vx * t, y: Math.max(0.3, p.y + p.vy * t + 0.5 * a * t * t), z: p.z + p.vz * t };
+  }
+  /* Whatever flies fastest out of what this wanted level has unlocked. */
+  fastestAir(stars) {
+    let best = null;
+    for (const t of AIR_TYPES) if (UNITS[t].unlock <= stars && this.need(t) && (!best || UNITS[t].speed > UNITS[best].speed)) best = t;
+    return best;
+  }
+  /* Once per jump: if the police were about to intercept on the ground, or
+     just fancy it, the interception happens in the air instead -- by the
+     fastest aircraft they have, or, before they have any, by a cruiser
+     taking a ramp across the player's flight path. */
+  airPlan(p, stars) {
+    if (p.onGround) { this.airEp = false; return; }
+    if (this.airEp) return;
+    this.airEp = true;
+    if (stars < 1 || Math.hypot(p.vx, p.vz) < 15 || this.histT < (this.airCd || 0)) return;
+    const T = this.airLeft(p);
+    if (T < 0.9) return;
+    const committed = this.units.find(u => u.cut && !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 160);
+    if (!committed && this.r() > Math.min(0.7, 0.35 + stars * 0.012)) return;
+    const fast = this.fastestAir(stars);
+    const ok = fast ? this.airDash(fast, p, T) : this.rampDash(p, T, stars);
+    if (!ok) return;
+    this.airCd = this.histT + 5;
+    if (committed) { committed.cut = null; committed.lunging = false; committed.goal = null; committed.mode = "chase"; }
+  }
+  airDash(type, p, T) {
+    let goal = this.goal();
+    if (type === "jet" && goal === "block") goal = this.r() < 0.5 ? "pin" : "spin";   // a jet can't stop and wait
+    const tm = clamp(T * 0.55, 0.6, 1.6);
+    const M = this.predictAir(p, tm);
+    const sp = Math.hypot(p.vx, p.vz), hx = p.vx / sp, hz = p.vz / sp, side = this.r() < 0.5 ? -1 : 1;
+    const V = type === "jet" ? 140 : UNITS[type].speed * 1.9;          // a blur, whatever it is
+    const run = V * (goal === "block" ? (tm - 0.25) * 0.9 : tm);
+    // it dives in down the street toward the car, never across the blocks,
+    // and from ahead so the player sees it coming: steepest to pin, flattest to block
+    const lat = goal === "spin" ? side * Math.min(0.25, 9 / run) : 0;
+    const up = goal === "pin" ? 0.6 : goal === "spin" ? 0.5 : 0.35;
+    let dx = hx * 0.85, dy = up, dz = hz * 0.85;
+    dx += hz * lat; dz -= hx * lat;
+    const dl = Math.hypot(dx, dy, dz); dx /= dl; dy /= dl; dz /= dl;
+    const x = M.x + dx * run, z = M.z + dz * run;
+    const u = this.spawn(type, { x, z, yaw: Math.atan2(-dx, -dz) }, { mode: "intercept" });
+    if (!u) return false;
+    u.y = M.y + dy * run - (u.hgt || 1.6) * 0.5;
+    u.vx = -dx * V; u.vz = -dz * V; u.vy = -dy * V;
+    u.dash = { t: tm, goal, off: goal === "spin" ? (this.r() < 0.5 ? -1.7 : 1.7) : 0, V, after: 0, hit: false };
+    this.g.say && this.g.say("AIR INTERCEPT", "warn");
+    return true;
+  }
+  dashStep(u, dt, p) {
+    const D = u.dash;
+    D.t -= dt;
+    const body = (u.hgt || 1.6) * 0.5;
+    if (D.t > -0.05 && !D.hit) {
+      // home on where the car will be when the clock runs out
+      const tl = Math.max(0, D.t), fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+      const M = p.onGround ? { x: p.x + p.vx * tl, y: p.y + 0.6, z: p.z + p.vz * tl } : this.predictAir(p, tl);
+      const tx = M.x + fx * D.off, tz = M.z + fz * D.off, ty = M.y + 0.4 - body;
+      const dx = tx - u.x, dy = ty - u.y, dz = tz - u.z, d = Math.hypot(dx, dy, dz);
+      let v = D.goal === "block" ? Math.min(D.V, d / Math.max(0.05, tl - 0.25)) : Math.min(D.V * 1.3, Math.max(20, d / Math.max(0.05, tl)));
+      if (D.goal === "block" && d < 0.6) v = 0;
+      if (d > 1e-3) { u.vx = dx / d * v; u.vy = dy / d * v; u.vz = dz / d * v; }
+    } else {
+      // through: carry on, shed the speed, climb back to station (a jet just leaves)
+      D.after += dt;
+      if (u.role !== "jet") { const k = Math.exp(-1.6 * dt); u.vx *= k; u.vz *= k; u.vy = damp(u.vy, 8, 2, dt); }
+      if (D.after > (u.role === "jet" ? 3 : 1.2)) {
+        if (u.role === "jet") { this.despawn(u); return; }
+        u.dash = null; u.vy = 0;
+      }
+    }
+    u.x += u.vx * dt; u.y = Math.max(0.2, u.y + u.vy * dt); u.z += u.vz * dt;
+    const sp = Math.hypot(u.vx, u.vz);
+    if (sp > 2) u.yaw = Math.atan2(u.vx, u.vz);
+    u.tilt = { x: clamp(sp * 0.004 - u.vy * 0.01, -0.2, 0.6), z: 0 };     // nose down in the dive
+    this.pose(u, dt, sp);
+  }
+  /* No aircraft yet: find a ramp on a road the player's flight crosses, and
+     send a cruiser over it so it's in the air where they'll be. */
+  rampDash(p, T, stars) {
+    const city = this.g.city, sp = Math.hypot(p.vx, p.vz);
+    const hx = p.vx / sp, hz = p.vz / sp, goal = this.goal();
+    const off = goal === "pin" ? 0 : goal === "spin" ? (this.r() < 0.5 ? -0.9 : 1.3) : 1.2;  // block: cross just before the nose
+    const ramps = [];
+    const mid = this.predictAir(p, T * 0.5);
+    city.near(mid.x, mid.z, c => { for (const r of c.ramps) ramps.push(r); });
+    for (const d of city.dynamic) if (d.type === "ramp" && !d.dead) ramps.push(d);
+    let best = null;
+    for (const r of ramps) {
+      const ax = r.axis === "x" ? 1 : 0, az = r.axis === "z" ? 1 : 0;
+      if (Math.abs(ax * hx + az * hz) > 0.45) continue;                  // must cross the flight path
+      // when the player passes over this ramp's lane
+      const t = r.axis === "z" ? (r.x - p.x) / (p.vx || 1e-6) : (r.z - p.z) / (p.vz || 1e-6);
+      if (!(t > 0.45 && t < T - 0.1)) continue;
+      const M = this.predictAir(p, t), tc = t - off / sp;                  // when the cop must be there
+      const s = r.axis === "z" ? M.z - r.z : M.x - r.x, dir = Math.sign(s);
+      if (Math.abs(s) < 8 || Math.abs(s) > 95) continue;
+      // an interceptor hits the ramp flat out and can keep its nose down,
+      // so it may take a lower line off the lip than a car just driving over it
+      for (let v = 18; v <= 74; v += 1) for (let k = 1.1; k >= 0.35; k -= 0.05) {
+        const tf = Math.abs(s) / v, vy = v * (r.H / (r.L / 2)) * k + 2.5;
+        const h = r.H + vy * tf - 11 * tf * tf, err = Math.abs(h - M.y) + (1.1 - k) * 0.4;  // prefer the honest jump
+        if (h < 0.4 || tc - tf < (r.L / 2 + 4) / v) continue;           // needs a run-up onto the ramp
+        if (!best || err < best.err) best = { r, v, k, tc, tf, dir, err, ax, az };
+      }
+    }
+    if (!best || best.err > 1.6) return false;
+    const { r, v, k, tc, tf, dir, ax, az } = best;
+    const back = v * (tc - tf);
+    const x = r.x - ax * dir * back, z = r.z - az * dir * back;
+    if (!city.isRoad(x, z) || city.walls(x, z, 2.5).length) return false;
+    const pool = this.rosterFor(stars, false).filter(([t]) => UNITS[t].role === "car" && (UNITS[t].mass || 1) < 3);
+    const u = this.spawn(this.pick(pool.length ? pool : [["cruiser", 1]]), { x, z, yaw: Math.atan2(ax * dir, az * dir) }, { mode: "intercept" });
+    if (!u) return false;
+    u.vx = ax * dir * v; u.vz = az * dir * v;
+    u.rampRun = { dx: ax * dir, dz: az * dir, v, k, t: tc + 0.6 };
+    u.goal = goal;
+    this.g.say && this.g.say("RAMP INTERCEPT", "warn");
+    return true;
   }
 
   // ── shared ────────────────────────────────────────────────────────────────
