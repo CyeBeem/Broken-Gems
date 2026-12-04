@@ -136,14 +136,20 @@ function pickup() {
   const lower = [
     [f, W * 0.86, 0.5, 1.02, 0.06, 0.08, 0.02], [f - 0.08, W * 0.96, 0.42, 1.1, 0.06, 0.1, 0.02],
     [f - 0.35, W, 0.38, 1.16, 0.06, 0.12, 0.02], [1.2, W, 0.38, belt, 0.06, 0.12, 0.02],
-    [0, W, 0.38, belt, 0.06, 0.12, 0.02], [-1.0, W, 0.38, belt, 0.06, 0.06, 0.0],
-    [-2.5, W, 0.38, belt, 0.06, 0.06, 0.0], [-2.8, W, 0.42, belt, 0.06, 0.06, 0.0], [-2.85, W * 0.98, 0.46, belt - 0.02, 0.05, 0.05, 0.0]
+    [0, W, 0.38, belt, 0.06, 0.12, 0.02], [-0.86, W, 0.38, belt, 0.06, 0.06, 0.0],
+    [-0.9, W, 0.38, 0.86, 0.06, 0.02, 0.0], [-2.5, W, 0.38, 0.86, 0.06, 0.02, 0.0], [-2.8, W, 0.42, 0.86, 0.06, 0.02, 0.0], [-2.85, W * 0.98, 0.46, 0.84, 0.05, 0.02, 0.0]
   ];
   const c = roadCar("pickup", { L, W, H: roof + 0.1, wr: 0.42, axles: [1.75, -1.95], paint: "paint_white",
     lower, cab: cabin(W, belt - 0.02, roof, 1.15, 0.5, -0.55, -0.8, 0.9), roof: roofSkin(W, roof, 0.51, -0.6, 0.9),
     wheel: { spokes: 6, rim: "metal" }, tailY: 1.0 });
-  // open bed: floor and an inner liner
-  c.b.put("plastic_black", box(W - 0.16, 0.05, 1.9), X().t(0, belt - 0.32, -1.85));
+  // open bed: low floor, body-coloured sides, a tailgate, a black liner
+  const bedH = belt - 0.86;
+  c.b.put("plastic_black", box(W - 0.14, 0.02, 1.9), X().t(0, 0.875, -1.86));
+  for (const s of [-1, 1]) {
+    c.b.put("paint_white", roundBox(0.07, bedH, 1.95, 0.02, 1), X().t(s * (W / 2 - 0.035), 0.86 + bedH / 2, -1.86));
+    c.b.put("plastic_black", box(0.08, 0.03, 1.95), X().t(s * (W / 2 - 0.035), belt + 0.01, -1.86));   // rail cap
+  }
+  c.b.put("paint_white", roundBox(W, bedH, 0.07, 0.02, 1), X().t(0, 0.86 + bedH / 2, -2.81));          // tailgate
   c.b.put("plastic_black", box(W - 0.14, 0.32, 0.05), X().t(0, belt - 0.16, -0.95));
   livery(c.b, W, 1.1, -0.75, 0.62, 1.15, "paint_navy");
   lightbar(c.b, roof + 0.04, 0.0, 1.3);
@@ -820,7 +826,6 @@ function hovertank() {
     { z: -1.6, pts: [[1.3, 0], [1.4, 0.45], [1.1, 0.85], [-1.1, 0.85], [-1.4, 0.45], [-1.3, 0]] }
   ].reverse());
   const t = turretGun(root, "turret", 1.7, -0.5, { house, bl: 3.6, br: 0.12, barrelY: 0.4, barrelZ: 1.3, paint: "paint_charcoal" });
-  t.put("emit_magenta", box(0.05, 0.05, 3.0), X().t(0, 0.62, 2.8));
   return root;
 }
 function chrono() {
