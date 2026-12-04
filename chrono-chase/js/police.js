@@ -758,7 +758,7 @@ export class Police {
     if (Math.random() < 0.55 * burn) fx.smokePuff(u.x, u.y + 1.4, u.z, 1, { c: 0.05, a: 0.6, s0: 1.2, s1: 6, life: 3.2, vy: 3.2, spread: 1.2 });
     for (let k = 0; k < 2; k++) if (Math.random() < 0.7 * burn) fx.glow.add({ x: u.x + (Math.random() - 0.5) * 1.4, y: u.y + 0.8 + Math.random() * 0.4, z: u.z + (Math.random() - 0.5) * 1.4,
       vx: (Math.random() - 0.5) * 0.6, vy: 2 + Math.random() * 2, vz: (Math.random() - 0.5) * 0.6, life: 0.45 + Math.random() * 0.3, s0: 0.9 + Math.random() * 0.5, s1: 0.15,
-      r: 4.5, g: 1.7, b: 0.35, r1: 2, g1: 0.35, b1: 0.05, a: 1, shape: 0, drag: 0.6 });
+      r: 4.5, g: 1.7, b: 0.35, r1: 2, g1: 0.35, b1: 0.05, a: 1, shape: 3, drag: 0.6 });
     u.obj.position.set(u.x, u.y, u.z);
     if (u.tumble) { u.obj.rotation.order = "YXZ"; u.obj.rotation.set(u.tumble.x, u.yaw, u.tumble.z); }
     else u.obj.rotation.z = damp(u.obj.rotation.z, 0.12, 2, dt);

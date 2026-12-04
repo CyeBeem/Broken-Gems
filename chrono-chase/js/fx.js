@@ -15,6 +15,46 @@ import { clamp } from "./util.js";
 const TMP = new THREE.Vector3(), TMP2 = new THREE.Vector3();
 
 // ── billboard particles ─────────────────────────────────────────────────────
+/* One 2x2 atlas of billowy puffs, baked once at load: layered value noise
+   pushed through a round falloff, so smoke and fire have real structure
+   instead of a blurred disc. R = density. */
+let PUFFS = null;
+function puffAtlas() {
+  if (PUFFS) return PUFFS;
+  const S = 128, N = S * 2, data = new Uint8Array(N * N * 4);
+  const hash = (x, y, s) => { const v = Math.sin(x * 127.1 + y * 311.7 + s * 74.7) * 43758.5453; return v - Math.floor(v); };
+  const vnoise = (x, y, s, per) => {
+    const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    const w = (i, j) => hash(((xi + i) % per + per) % per, ((yi + j) % per + per) % per, s);
+    return (w(0, 0) * (1 - u) + w(1, 0) * u) * (1 - v) + (w(0, 1) * (1 - u) + w(1, 1) * u) * v;
+  };
+  for (let cell = 0; cell < 4; cell++) {
+    const ox = (cell & 1) * S, oy = (cell >> 1) * S, seed = cell * 13.7 + 1;
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const px = x / S, py = y / S, dx = px - 0.5, dy = py - 0.5, r = Math.sqrt(dx * dx + dy * dy) * 2;
+      let f = 0, amp = 0.5, fr = 4;
+      for (let o = 0; o < 5; o++) { f += amp * vnoise(px * fr, py * fr, seed + o, fr); amp *= 0.5; fr *= 2; }
+      // billow: the noise pushes the rim in and out so no puff is a circle,
+      // and the density fades to nothing well inside the quad
+      const rw = r + (f - 0.5) * 0.6;
+      const body = Math.exp(-rw * rw * 2.6);
+      const edge = 1 - Math.min(1, Math.max(0, (r - 0.7) / 0.28));
+      let d = body * (0.15 + f * 1.25) * edge * edge;
+      d = Math.max(0, Math.min(1, d * 1.15));
+      const i = ((oy + y) * N + ox + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = Math.round(d * 255); data[i + 3] = 255;
+    }
+  }
+  const t = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return (PUFFS = t);
+}
+
+/* Shapes: 0 glow (tight core, short halo), 1 smoke (textured, lit from
+   above), 2 spark (stretched along its own motion), 3 flame (textured,
+   white-hot where it's thickest). */
 class Particles {
   constructor(scene, cap, additive) {
     this.cap = cap; this.n = 0;
@@ -24,53 +64,94 @@ class Particles {
     g.setIndex([0, 1, 2, 0, 2, 3]);
     this.aPos = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);   // xyz, size
     this.aCol = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);   // rgb, alpha
-    this.aMisc = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2), 2);  // rotation, shape
-    for (const a of [this.aPos, this.aCol, this.aMisc]) a.setUsage(THREE.DynamicDrawUsage);
-    g.setAttribute("iPos", this.aPos); g.setAttribute("iCol", this.aCol); g.setAttribute("iMisc", this.aMisc);
+    this.aMisc = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);  // rotation, shape, seed
+    this.aVel = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4);   // velocity, life fraction
+    for (const a of [this.aPos, this.aCol, this.aMisc, this.aVel]) a.setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute("iPos", this.aPos); g.setAttribute("iCol", this.aCol); g.setAttribute("iMisc", this.aMisc); g.setAttribute("iVel", this.aVel);
     g.instanceCount = 0;
     const m = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
       fog: !additive,
-      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {}]),
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uPuff: { value: null } }]),
       vertexShader: `
-        attribute vec4 iPos; attribute vec4 iCol; attribute vec2 iMisc;
-        varying vec4 vCol; varying vec2 vUv; varying float vShape;
+        attribute vec4 iPos; attribute vec4 iCol; attribute vec3 iMisc; attribute vec4 iVel;
+        varying vec4 vCol; varying vec2 vUv; varying float vShape; varying vec2 vCell; varying vec2 vLight; varying float vT;
         #include <fog_pars_vertex>
         void main(){
-          vCol = iCol; vUv = position.xy + 0.5; vShape = iMisc.y;
-          float c = cos(iMisc.x), s = sin(iMisc.x);
-          vec2 q = mat2(c, -s, s, c) * position.xy * iPos.w;
+          vCol = iCol; vUv = position.xy + 0.5; vShape = iMisc.y; vT = iVel.w;
+          float cid = floor(iMisc.z * 4.0);                 // which puff, fixed for its life
+          vCell = vec2(mod(cid, 2.0), floor(cid / 2.0)) * 0.5;
           vec4 mv = modelViewMatrix * vec4(iPos.xyz, 1.0);
+          vec2 q;
+          if (iMisc.y > 1.5 && iMisc.y < 2.5) {
+            // spark: a streak along where it's going, as long as ~1/25 s of travel
+            vec2 v = (modelViewMatrix * vec4(iVel.xyz, 0.0)).xy;
+            float L = length(v);
+            vec2 ax = L > 1e-3 ? v / L : vec2(0.0, 1.0);
+            q = ax * position.y * (iPos.w + L * 0.04) + vec2(ax.y, -ax.x) * position.x * iPos.w;   // (keeps the winding: a mirrored quad gets culled)
+          } else if (iMisc.y > 2.5 && iMisc.y < 3.5) {
+            // flame: stays upright and stretches up with how fast it rises; the base stays put
+            float up = (modelViewMatrix * vec4(iVel.xyz, 0.0)).y;
+            float st = 1.0 + clamp(up * 0.1, 0.0, 0.6) * (0.6 + iMisc.z * 0.8);   // not every tongue the same height
+            q = vec2(position.x, (position.y + 0.5) * st - 0.5) * iPos.w;
+            vLight = vec2(fract(iMisc.z * 9.7) > 0.5 ? 1.0 : -1.0, 0.0);    // mirror half of them
+          } else {
+            float c = cos(iMisc.x), s = sin(iMisc.x);
+            q = mat2(c, -s, s, c) * position.xy * iPos.w;
+            vLight = mat2(c, s, -s, c) * vec2(0.0, 1.0);    // screen-up, in the puff's own texture space
+          }
           mv.xy += q;
           gl_Position = projectionMatrix * mv;
           vec4 mvPosition = mv;
           #include <fog_vertex>
         }`,
       fragmentShader: `
-        varying vec4 vCol; varying vec2 vUv; varying float vShape;
+        uniform sampler2D uPuff;
+        varying vec4 vCol; varying vec2 vUv; varying float vShape; varying vec2 vCell; varying vec2 vLight; varying float vT;
         #include <fog_pars_fragment>
-        float h(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+        float puff(vec2 uv){ return texture2D(uPuff, vCell + clamp(uv, 0.004, 0.996) * 0.5).r; }
         void main(){
           vec2 d = vUv - 0.5; float r = length(d) * 2.0;
-          float a;
-          if (vShape < 0.5) a = pow(max(0.0, 1.0 - r), 2.0);                      // soft glow
-          else if (vShape < 1.5) { a = smoothstep(1.0, 0.2, r);                   // smoke puff, broken edge
-            a *= 0.7 + 0.3 * h(floor(vUv * 6.0)); }
-          else if (vShape < 2.5) a = step(r, 1.0) * (1.0 - smoothstep(0.6, 1.0, r)) * 1.4;   // hard spark
-          else a = step(max(abs(d.x), abs(d.y)), 0.45);                          // chunk
-          gl_FragColor = vec4(vCol.rgb, vCol.a * a);
+          vec3 col = vCol.rgb; float a;
+          if (vShape < 0.5) {                                                       // glow: hot core, short halo
+            a = (exp(-r * r * 9.0) * 0.85 + pow(max(0.0, 1.0 - r), 3.0) * 0.3) * step(r, 1.0);
+          } else if (vShape < 1.5) {                                                // smoke
+            float den = puff(vUv);
+            // thins out as it ages: the wisps go first
+            den = clamp((den - vT * 0.35) / (1.0 - vT * 0.35), 0.0, 1.0);
+            float up = puff(vUv + vLight * 0.07);
+            float lit = clamp(0.5 + (den - up) * 1.6, 0.0, 1.0);
+            col *= mix(0.75, 1.2, lit);
+            a = smoothstep(0.0, 0.65, den);
+          } else if (vShape < 2.5) {                                                // spark streak
+            a = 1.0 - smoothstep(0.45, 1.0, r);
+            col += col * (1.0 - smoothstep(0.0, 0.5, r)) * 1.5;
+          } else if (vShape < 3.5) {                                                // flame
+            // pinch the top into a tongue
+            vec2 fu = vec2(0.5 + (vUv.x - 0.5) * vLight.x * (1.0 + vUv.y * vUv.y * 0.7), vUv.y);
+            float den = min(1.0, puff(fu) * 1.45) * (1.0 - smoothstep(0.6, 1.0, vUv.y) * 0.4);
+            den = clamp((den - vT * 0.5) / (1.0 - vT * 0.5), 0.0, 1.0);
+            a = smoothstep(0.02, 0.45, den);
+            // drawn over, not added: a fireball stays orange with a hot heart instead of piling up into white
+            col = col * vec3(1.0, 0.85, 0.75) * (0.09 + den * 0.2) * mix(0.55, 1.0, smoothstep(0.08, 0.5, den))     // sooty, darker rim
+                + vec3(1.0, 0.6, 0.22) * smoothstep(0.5, 0.95, den) * 1.3 * (1.0 - vT);
+          } else a = step(max(abs(d.x), abs(d.y)), 0.45);                          // chunk
+          gl_FragColor = vec4(col, vCol.a * a);
           #include <fog_fragment>
         }`
     });
+    m.uniforms.uPuff.value = puffAtlas();
     this.mesh = new THREE.Mesh(g, m);
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = additive ? 5 : 4;
     scene.add(this.mesh);
   }
   add(o) {
+    if (o.shape === 3 && this.fireSink) return this.fireSink.add(o);   // flames get their own batch
     if (this.p.length >= this.cap) this.p.shift();
-    o.age = 0; o.rot = o.rot ?? Math.random() * 6.28; o.spin = o.spin ?? 0;
+    o.age = 0; o.rot = o.rot ?? Math.random() * 6.28; o.seed = Math.random() * 0.999;
+    o.spin = o.spin ?? (o.shape === 1 || o.shape === 3 ? (Math.random() - 0.5) * 1.2 : 0);   // puffs curl slowly as they go
     this.p.push(o);
     return o;
   }
@@ -98,10 +179,11 @@ class Particles {
       this.aPos.setXYZW(k, q.x, q.y, q.z, size);
       const r = q.r1 !== undefined ? q.r + (q.r1 - q.r) * t : q.r, g = q.g1 !== undefined ? q.g + (q.g1 - q.g) * t : q.g, b = q.b1 !== undefined ? q.b + (q.b1 - q.b) * t : q.b;
       this.aCol.setXYZW(k, r, g, b, q.a * fade);
-      this.aMisc.setXY(k, q.rot, q.shape || 0);
+      this.aMisc.setXYZ(k, q.rot, q.shape || 0, q.seed);
+      this.aVel.setXYZW(k, q.vx, q.vy, q.vz, t);
     }
     this.mesh.geometry.instanceCount = n;
-    if (n) { this.aPos.needsUpdate = true; this.aCol.needsUpdate = true; this.aMisc.needsUpdate = true; }
+    if (n) { this.aPos.needsUpdate = true; this.aCol.needsUpdate = true; this.aMisc.needsUpdate = true; this.aVel.needsUpdate = true; }
   }
 }
 
@@ -217,6 +299,9 @@ export class FX {
     const lo = quality === "low";
     this.glow = new Particles(scene, lo ? 700 : 1600, true);
     this.smoke = new Particles(scene, lo ? 400 : 900, false);
+    this.fire = new Particles(scene, lo ? 300 : 700, false);
+    this.fire.mesh.renderOrder = 4.5;
+    this.glow.fireSink = this.fire;
     this.rib = new Ribbons(scene);
     this.skids = new Skids(scene, lo ? 800 : 1600);
     this.density = lo ? 0.55 : 1;
@@ -301,14 +386,14 @@ export class FX {
     for (let k = 0; k < n; k++) {
       const a = Math.random() * 6.28, e = Math.random() * 1.2, sp = (5 + Math.random() * 14) * size;
       this.glow.add({ x, y: y + 0.5, z, vx: Math.cos(a) * Math.cos(e) * sp, vy: Math.sin(e) * sp + 2, vz: Math.sin(a) * Math.cos(e) * sp,
-        life: 0.35 + Math.random() * 0.5, s0: 1.4 * size, s1: 0.4, r: 5, g: 2.4, b: 0.6, r1: 2.5, g1: 0.5, b1: 0.1, a: 1, drag: 3, grav: 2, shape: 0 });
+        life: 0.35 + Math.random() * 0.5, s0: 1.4 * size, s1: 0.4, r: 5, g: 2.4, b: 0.6, r1: 2.5, g1: 0.5, b1: 0.1, a: 1, drag: 3, grav: 2, shape: 3 });
     }
     this.spark(x, y + 0.5, z, 36 * size);
     // fireball: big soft balls that swell, rise and cool
     for (let k = 0; k < 10 * size * this.density; k++) {
       const a = Math.random() * 6.28, r = Math.random() * 1.6 * size;
       this.glow.add({ x: x + Math.cos(a) * r, y: y + 0.6 + Math.random() * size, z: z + Math.sin(a) * r, vx: Math.cos(a) * 3, vy: 3 + Math.random() * 4, vz: Math.sin(a) * 3,
-        life: 0.6 + Math.random() * 0.5, s0: 2.2 * size, s1: 4.2 * size, r: 4.2, g: 1.9, b: 0.5, r1: 1.2, g1: 0.25, b1: 0.05, a: 1, drag: 2.2, shape: 0 });
+        life: 0.6 + Math.random() * 0.5, s0: 2.2 * size, s1: 4.2 * size, r: 4.2, g: 1.9, b: 0.5, r1: 1.2, g1: 0.25, b1: 0.05, a: 1, drag: 2.2, shape: 3 });
     }
     // smoke that rolls up out of it
     this.smokePuff(x, y + 1.2, z, 18 * size, { s0: 2 * size, s1: 8 * size, life: 3.2, c: 0.07, a: 0.6, spread: 2.5 * size, vy: 4 });
@@ -318,13 +403,13 @@ export class FX {
     // a ring of fire hugging the ground
     for (let k = 0; k < 28 * this.density; k++) {
       const a = (k / 28) * 6.28;
-      this.glow.add({ x, y: y + 0.3, z, vx: Math.cos(a) * 18 * size, vy: 0.4, vz: Math.sin(a) * 18 * size, life: 0.4, s0: 1.1 * size, s1: 0.2, r: 4, g: 1.6, b: 0.4, a: 1, drag: 4, shape: 0 });
+      this.glow.add({ x, y: y + 0.3, z, vx: Math.cos(a) * 18 * size, vy: 0.4, vz: Math.sin(a) * 18 * size, life: 0.4, s0: 1.3 * size, s1: 0.3, r: 4, g: 1.6, b: 0.4, a: 1, drag: 4, shape: 3 });
     }
     // burning bits arcing out
     for (let k = 0; k < 8 * size * this.density; k++) {
       const a = Math.random() * 6.28, sp = 6 + Math.random() * 10;
-      this.glow.add({ x, y: y + 1, z, vx: Math.cos(a) * sp, vy: 6 + Math.random() * 8, vz: Math.sin(a) * sp, life: 1 + Math.random() * 0.6, s0: 0.35, s1: 0.1,
-        r: 4, g: 1.8, b: 0.5, a: 1, grav: 16, drag: 0.4, shape: 0, floor: 0.05 });
+      this.glow.add({ x, y: y + 1, z, vx: Math.cos(a) * sp, vy: 6 + Math.random() * 8, vz: Math.sin(a) * sp, life: 1 + Math.random() * 0.6, s0: 0.22, s1: 0.08,
+        r: 4, g: 1.8, b: 0.5, a: 1, grav: 16, drag: 0.4, shape: 2, floor: 0.05 });
     }
     // a light that flares and dies
     const k = this.lightT[0] < this.lightT[1] ? 0 : 1;
@@ -438,7 +523,7 @@ export class FX {
   /* dt is world time (stops when time does); realDt drives the mirages,
      which play out while everything else hangs. */
   update(dt, cam, car, rocket, realDt = dt) {
-    this.glow.update(dt); this.smoke.update(dt); this.rib.update(Math.max(dt, realDt * 0.15), cam);
+    this.glow.update(dt); this.smoke.update(dt); this.fire.update(dt); this.rib.update(Math.max(dt, realDt * 0.15), cam);
     // ghosts: each mirage shows its cars appearing in sequence then fading
     let n = 0, n2 = 0;
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);

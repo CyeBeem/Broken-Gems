@@ -602,7 +602,7 @@ function step(dt) {
     if (G.stalled > 0) {
       G.stalled -= wdt;
       if (Math.random() < wdt * 12) fx.smokePuff(c.x, c.y + 1.0, c.z, 1, { c: 0.06, a: 0.55, s0: 0.8, s1: 3.5, life: 2, vy: 2.4 });
-      if (Math.random() < wdt * 6) fx.glow.add({ x: c.x + (Math.random() - 0.5), y: c.y + 0.9, z: c.z + 1 + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.4, s0: 0.7, s1: 0.1, r: 4, g: 1.5, b: 0.3, a: 1, shape: 0 });
+      if (Math.random() < wdt * 6) fx.glow.add({ x: c.x + (Math.random() - 0.5), y: c.y + 0.9, z: c.z + 1 + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.4, s0: 0.8, s1: 0.2, r: 4, g: 1.5, b: 0.3, a: 1, shape: 3 });
       if (G.stalled <= 0) { G.hp = 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
     } else if (G.recovering) {
       G.hp = Math.min(G.maxHp, G.hp + wdt * 4);
