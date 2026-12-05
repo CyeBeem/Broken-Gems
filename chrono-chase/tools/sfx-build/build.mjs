@@ -1,7 +1,8 @@
 // Builds chrono-chase/sfx/*.mp3 + js/sfx/samples.js from the CC0 recordings in wav/ (raw/ for stereo).
 import fs from "node:fs"; import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { readWav, writeWav } from "./wavio.mjs";
-const OUT = new URL("../../sfx", import.meta.url).pathname.replace(/^/(w:)/, "$1"), JS = new URL("../../js/sfx/samples.js", import.meta.url).pathname.replace(/^/(w:)/, "$1");
+const OUT = fileURLToPath(new URL("../../sfx", import.meta.url)), JS = fileURLToPath(new URL("../../js/sfx/samples.js", import.meta.url));
 fs.mkdirSync(OUT, { recursive: true }); fs.mkdirSync("tmp", { recursive: true });
 const credits = JSON.parse(fs.readFileSync("credits.json"));
 const SR = 44100, used = new Set();
