@@ -206,6 +206,10 @@ export class PlayerView {
     this.spin = 0; this.popup = 0;
     this.lastVf = 0; this.lastVs = 0;
     this.rocketOn = 0;
+    // steer about the upright first, then roll about the (steered) axle -- in
+    // the default XYZ order the steering axis itself got spun, so a turned
+    // front wheel wobbled round as it rolled
+    for (const w of h.wheels) w.rotation.order = "YXZ";
 
   }
   sync(s, dt, extra = {}) {
@@ -230,7 +234,7 @@ export class PlayerView {
     this.airR = damp(this.airR || 0, s.onGround ? 0 : -s.steer * 0.3, 6, dt);
     g.rotation.x = this.airP; g.rotation.z = this.airR;
     // wheels
-    this.spin += (vf / 0.31) * dt;
+    this.spin = (this.spin + (vf / 0.31) * dt) % (Math.PI * 2);
     for (const w of this.h.wheels) w.rotation.x = this.spin;
     for (const w of this.h.steer) w.rotation.y = s.steer * 0.42;
     // pop-ups rise once the engine is running

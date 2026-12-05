@@ -33,7 +33,7 @@ const NEAR_ONLY = new Set(["hydrant", "parking_meter", "trash_can", "newspaper_b
 // how hard each is to hit (collision radius, metres)
 const PROP_R = { streetlamp: 0.35, traffic_light: 0.4, stop_sign: 0.25, hydrant: 0.3, bench: 0.9, trash_can: 0.35,
   newspaper_box: 0.35, parking_meter: 0.2, mailbox: 0.35, bollard: 0.2, bus_stop: 1.6, vending: 0.6, street_sign: 0.2,
-  planter_tree: 0.7, phone_booth: 0.6, cone: 0.3, barrier: 1.2, jersey: 1.5, spike_strip: 0 };
+  planter_tree: 0.7, phone_booth: 0.6, cone: 0.3, barrier: 1.2, jersey: 2.3, spike_strip: 0 };
 
 export class City {
   constructor(scene, seed, quality) {

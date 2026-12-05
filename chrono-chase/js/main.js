@@ -322,17 +322,33 @@ function propCollisions(c) {
       continue;
     }
     if (p.type === "jersey") {
-      // concrete: a wall
-      const dx = c.x - p.x, dz = c.z - p.z, d = Math.hypot(dx, dz) || 1, nx = dx / d, nz = dz / d;
-      const vn = c.vx * nx + c.vz * nz;
-      if (vn < 0) { c.vx -= nx * vn * 1.4; c.vz -= nz * vn * 1.4; if (-vn > 10) { G.damage((-vn - 10) * 0.9, "crash"); audio.crash(-vn / 30, p.x, p.z); } }
-      c.x = p.x + nx * 2.6; c.z = p.z + nz * 2.6;
+      // concrete: a wall, 3 m long and 0.6 wide, tested against both ends of the car
+      const ax = Math.cos(p.rot || 0), az = -Math.sin(p.rot || 0);
+      for (const a of [1.25, 0, -1.25]) {
+        const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
+        const px = c.x + fx_ * a - p.x, pz = c.z + fz * a - p.z;
+        const u_ = clamp(px * ax + pz * az, -1.5, 1.5), v_ = clamp(px * -az + pz * ax, -0.3, 0.3);
+        const qx = p.x + ax * u_ - az * v_, qz = p.z + az * u_ + ax * v_;
+        let nx = c.x + fx_ * a - qx, nz = c.z + fz * a - qz;
+        const d = Math.hypot(nx, nz), rC = 0.95;
+        if (d >= rC) continue;
+        let pen = rC - d;
+        if (d < 1e-4) {
+          // the end is inside the block: out across its short side
+          const vv = px * -az + pz * ax, s = vv < 0 ? -1 : 1;
+          nx = -az * s; nz = ax * s; pen = rC + 0.3 - Math.abs(vv);
+        } else { nx /= d; nz /= d; }
+        const vn = c.vx * nx + c.vz * nz;
+        if (vn < 0) { c.vx -= nx * vn * 1.3; c.vz -= nz * vn * 1.3; if (-vn > 10) { G.damage((-vn - 10) * 0.9, "crash"); audio.crash(-vn / 30, p.x, p.z); } }
+        pushEnd(c, a, nx, nz, pen);
+      }
       continue;
     }
     if (sp < 7) {
       // too slow to break it: just get pushed aside
+      // (out only -- never pulled in onto a ring round it)
       const dx = c.x - p.x, dz = c.z - p.z, d = Math.hypot(dx, dz) || 1, r = 1.1 + city.propRadius(p.type);
-      c.x = p.x + dx / d * r; c.z = p.z + dz / d * r;
+      if (d < r) { c.x = p.x + dx / d * r; c.z = p.z + dz / d * r; }
       continue;
     }
     smash(p, c.vx * 0.8 + (Math.random() - 0.5) * 4, 4 + sp * 0.12, c.vz * 0.8 + (Math.random() - 0.5) * 4, true);
@@ -341,6 +357,24 @@ function propCollisions(c) {
     if (k < 0.9) cam.shake(0.25);
     if (!forMission(p)) G.damage(PROP_DMG[p.type] || 3, "prop");
   }
+}
+
+/* Push one end of the car (a metres along it from the middle) out of
+   something by pen along n. Part of that is a turn about the middle, not a
+   slide of the whole car -- so a rear corner clipping a parked car swings
+   out of it instead of the tail staying hooked while you steer round. */
+function pushEnd(c, a, nx, nz, pen) {
+  if (pen <= 0) return;
+  const lx = Math.cos(c.yaw), lz = -Math.sin(c.yaw), ln = nx * lx + nz * lz;
+  if (Math.abs(a) > 0.3) {
+    const k = 0.6;
+    c.yaw += ln * pen * k / a;
+    pen *= 1 - k * ln * ln;
+    // and stop the tail (or nose) being swung back into it
+    const into = a * c.yawRate * ln;
+    if (into < 0) c.yawRate *= 0.3;
+  }
+  c.x += nx * pen; c.z += nz * pen;
 }
 
 /* ── stuck? then whatever holds you goes up ─────────────────────────────── */
@@ -422,7 +456,7 @@ function copContacts(c) {
         const nx = ex / ed, nz = ez / ed, pen = m - ed;
         const mp = 1.4, mu = u.parked ? 30 : (u.def.mass || 1);
         const wp = mu / (mp + mu), wu = mp / (mp + mu);
-        c.x += nx * pen * wp; c.z += nz * pen * wp;
+        pushEnd(c, a, nx, nz, pen * wp);
         u.x -= nx * pen * wu; u.z -= nz * pen * wu;
         const rv = (c.vx - u.vx) * nx + (c.vz - u.vz) * nz;
         if (rv < 0) {

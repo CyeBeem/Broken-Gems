@@ -132,7 +132,8 @@ export function instantiate(tpl, material) {
   }
   for (const p of tpl.parts) (p.parent ? byName[p.parent] : group).add(byName[p.name]);
   for (const [n, o] of Object.entries(byName)) {
-    if (n.startsWith("wheel_")) { handles.wheels.push(o); if (/^wheel_0/.test(n)) handles.steer.push(o); }
+    if (/^wheel_\d+[LRC]$/.test(n)) { handles.wheels.push(o); if (/^wheel_0/.test(n)) handles.steer.push(o); }
+    else if (n.startsWith("wheel_")) { /* a mesh piece inside a wheel: turns with it */ }
     else if (n.startsWith("rotor")) handles.rotors.push(o);
     else if (n === "turret") handles.turret = o;
     else if (n === "barrel") handles.barrel = o;
