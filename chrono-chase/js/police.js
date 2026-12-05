@@ -943,9 +943,17 @@ export class Police {
     // a real jump only -- a hop off a kerb or a lip is not "in the air"
     const a = this.airAcc(p), apex = p.y - this.g.city.groundAt(p.x, p.z) + (a < 0 && p.vy > 0 ? p.vy * p.vy / (2 * -a) : 0);
     if (T < 1.4 || (a < 0 && apex < 5)) return;
-    // only where an interception was really coming: a cop already committed
-    // to cutting you off. A ramp on its own never draws one.
-    const committed = this.units.find(u => u.cut && !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 160);
+    // An air interception is an ordinary interception that happens to meet
+    // you in the air: a cop already committed to cutting you off at a
+    // junction you will cross WHILE airborne. A ramp on its own never draws
+    // one, nor does a cut-off you'll only reach after landing.
+    const sp = Math.hypot(p.vx, p.vz);
+    const committed = this.units.find(u => {
+      if (!u.cut || u.gone || u.wreck || AIR_ROLES.has(u.role)) return false;
+      const dx = u.cut.x - p.x, dz = u.cut.z - p.z, along = (dx * p.vx + dz * p.vz) / sp;
+      const off = Math.abs(dx * p.vz - dz * p.vx) / sp;
+      return along > 0 && off < 14 && along / sp < T + 0.25;
+    });
     if (!committed) return;
     if (this.r() > AIR_INTERCEPT_SHARE) return;            // and even then, most go unanswered
     const fast = this.fastestAir(stars);
