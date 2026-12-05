@@ -48,8 +48,27 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPrefer
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
+/* Fog by true distance, not depth along the view (which let the sides of
+   the screen see further than the middle), and it closes completely just
+   inside the edge of the streamed-in city. New blocks are always born
+   inside solid haze and fade up as you close in -- nothing pops.
+   Fog density times the streaming radius is kept at ~1.67 on every
+   quality setting so the closing band sits in the same place. */
+THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
+  vFogDepth = length( mvPosition.xyz );
+#endif`;
+THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+    fogFactor = max( fogFactor, smoothstep( 1.2, 1.62, fogDensity * vFogDepth ) );
+  #else
+    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
+  #endif
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+#endif`;
+const fogFor = radius => radius < 3 ? 0.0087 : 0.0058;
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(FOG_COLOR, quality === "low" ? 0.0068 : 0.0058);
+scene.fog = new THREE.FogExp2(FOG_COLOR, fogFor(quality === "low" ? 2 : 3));
 scene.environment = makeEnvironment(renderer);
 scene.add(new THREE.HemisphereLight(0x4a4f78, 0x1a1020, 0.55));
 const moon = new THREE.DirectionalLight(0x8ea4ff, 0.35); moon.position.set(-40, 80, 30); scene.add(moon);
@@ -320,7 +339,22 @@ function unstick(c, ctl, dt, sp) {
     city.propsNear(c.x, c.z, 2.5, _props).slice().forEach(p => smash(p, (p.x - c.x) * 3, 8, (p.z - c.z) * 3, true));
   }
 }
-function razeBuilding(b, c) {
+/* Military fire chews through buildings: five rocket-hits' worth and one
+   comes down -- whoever is parked on its roof included. Damage falls off
+   with distance from the walls; a shell on the roof counts in full. */
+const ROCKET_DMG = 18, BUILDING_HP = ROCKET_DMG * 5;
+const _bw = [];
+G.hitBuildings = (x, z, r, dmg, y = 0) => {
+  const reach = r * 0.6;
+  for (const b of city.walls(x, z, reach, _bw).slice()) {
+    if (b.dead || y > b.h + reach || y < (b.base || 0) - reach) continue;
+    const d = Math.hypot(x - Math.max(b.x0, Math.min(b.x1, x)), z - Math.max(b.z0, Math.min(b.z1, z)));
+    b.blastDmg = (b.blastDmg || 0) + dmg * (1 - 0.5 * d / reach);
+    if (b.blastDmg >= BUILDING_HP) razeBuilding(b, { x, z }, true);
+    else if (b.blastDmg > BUILDING_HP * 0.55) fx.smokePuff(x, Math.min(b.h, y + 2), z, 4, { s0: 2, s1: 9, life: 3, c: 0.12, a: 0.5, spread: 3, vy: 3 });
+  }
+};
+function razeBuilding(b, c, shotDown) {
   city.raze(b);
   const cx = Math.max(b.x0, Math.min(b.x1, c.x)), cz = Math.max(b.z0, Math.min(b.z1, c.z));
   for (let k = 0; k < 5; k++) {
@@ -334,6 +368,7 @@ function razeBuilding(b, c) {
   fx.smokePuff(cx, 2, cz, 30, { s0: 4, s1: 14, life: 4, c: 0.1, a: 0.6, spread: 10, vy: 4 });
   audio.explode(cx, cz, 1.8); audio.explode(cx + 5, cz, 1.2);
   cam.shake(1.3); G.flash = 0.25; post.U.uFlashCol.value.set(1, 0.6, 0.3);
+  if (shotDown) { G.hud.callout("BUILDING COLLAPSED", "warn"); return; }
   G.hud.callout("DEMOLISHED", "good");
   addScore(500); addHeat(15);
 }
@@ -574,6 +609,25 @@ function phaseThrough(path) {
   }
   if (n) G.hud.callout(n > 1 ? "PHASED THROUGH x" + n : "PHASED THROUGH", "good");
 }
+/* Health travels with you. Rewind hands back the hull you had a second
+   ago (never less than now -- a rewind is a rescue, not a penalty), and
+   that undoes a stall if you weren't stalled then. Warp lands you where
+   your repairs will be in a second. */
+function timeShiftHealth(res) {
+  const was = G.hp;
+  if (res.life) {
+    const L = res.life;
+    if (L.hp > G.hp) { G.hp = L.hp; G.stalled = L.stalled > 0 ? L.stalled : 0; G.recovering = L.recovering; }
+  } else if (res.ahead) {
+    let t = res.ahead;
+    if (G.stalled > 0) {
+      const s = Math.min(t, G.stalled); G.stalled -= s; t -= s;
+      if (G.stalled <= 0) { G.stalled = 0; G.hp = 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
+    }
+    if (G.recovering && t > 0) { G.hp = Math.min(G.maxHp, G.hp + t * 4); if (G.hp >= G.maxHp) G.recovering = false; }
+  }
+  if (G.hp > was + 0.5) G.hud.callout("+" + Math.round(G.hp - was) + " HULL", "good");
+}
 /* World time scale during a stop: ease down into the hit, hang, ease out. */
 function stopScale(st) {
   if (st.instant) return 1;
@@ -594,6 +648,7 @@ function step(dt) {
       const ox = c.x, oy = c.y, oz = c.z;
       Object.assign(c, st.res.state);
       cam.teleport(ox - c.x, oy - c.y, oz - c.z);
+      timeShiftHealth(st.res);
       c.lastImpact = 0;
       const pink = st.kind === "rewind";
       fx.shockwave(c.x, c.y, c.z, pink);
@@ -619,7 +674,7 @@ function step(dt) {
 
   const prevGround = c.onGround, wasRamp = !!city.rampAt(c.x, c.z), prevAir = c.air;
   const hit = stepCar(c, ctl, wdt, city);
-  G.skills.record(c, wdt);
+  G.skills.record(c, wdt, { hp: G.hp, stalled: G.stalled, recovering: G.recovering });
   if (hit > 12) { G.damage((hit - 12) * 1.1, "crash"); audio.crash(Math.min(1.2, hit / 30), c.x, c.z); fx.spark(c.x, 0.8, c.z, 8 + hit * 0.5); cam.shake(Math.min(0.8, hit / 35)); }
   else if (hit > 4) { audio.crash(hit / 40, c.x, c.z); fx.spark(c.x, 0.6, c.z, 4); }
   // ramps and air
@@ -754,7 +809,7 @@ function setGfx(level) {
   post.setBloomLevels(L.bloom);
   rain.geometry.setDrawRange(0, Math.floor(rainCount * L.rain / 2) * 2);
   if (city.loadRadius !== L.radius) { city.loadRadius = L.radius; city.center = null; }
-  scene.fog.density = L.radius < 3 ? 0.0068 : 0.0058;
+  scene.fog.density = fogFor(L.radius);
 }
 setGfx(gfx);
 G.setGfx = setGfx;

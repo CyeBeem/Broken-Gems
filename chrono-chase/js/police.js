@@ -23,6 +23,7 @@ const _walls = [];
      pin    T-bone the middle of the car and hold it there
      spin   clip a front or back corner and turn it round */
 const GOALS = ["block", "pin", "spin"];
+const AIR_INTERCEPT_SHARE = 0.25;  // of the jumps that would draw an air interception, how many actually do (2026-12-05: quartered)
 const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
 const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
@@ -148,7 +149,20 @@ export class Police {
     const ground = this.units.filter(u => !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.parked).length;
     const airN = this.units.filter(u => !u.gone && !u.wreck && AIR_ROLES.has(u.role)).length;
     this.bonusT = Math.max(0, (this.bonusT || 0) - dt);
-    const wantGround = Math.min(38, 4 + Math.floor(stars * 1.0) + (this.bonusT > 0 ? 6 : 0));
+    // camping on a roof: the longer it goes on, the more of the force takes to the air
+    this.campAge = this.g.camping ? (this.campAge || 0) + dt : 0;
+    const groundShare = this.g.camping ? Math.max(0.25, 1 - this.campAge / 25) : 1;
+    const wantGround = Math.round(Math.min(38, 4 + Math.floor(stars * 1.0) + (this.bonusT > 0 ? 6 : 0)) * groundShare);
+    if (this.g.camping && ground > wantGround + 1) {
+      // a ground unit well out of sight is stood down (its place goes to the air)
+      this.standT = (this.standT || 0) - dt;
+      if (this.standT <= 0) {
+        this.standT = 0.6;
+        let far = null;
+        for (const u of this.units) if (!u.gone && !u.wreck && !u.parked && !AIR_ROLES.has(u.role) && u.dist > 130 && (!far || u.dist > far.dist)) far = u;
+        if (far) this.despawn(far);
+      }
+    }
     // a predictable driver gets ambushed: units wait on the side streets of a
     // junction a few seconds up the road and pull out as the car arrives
     if (this.g.predictable && stars >= 1) {
@@ -165,13 +179,26 @@ export class Police {
       }
     }
     if (this.g.camping) {
+      // three attack helicopters straight away, one more air unit every five
+      // seconds after (up to nine), heavier types as it drags on -- whatever
+      // the wanted level would normally allow -- and past twenty seconds a
+      // gunship circling overhead. Shells landing on the roof bring the
+      // building down (see hitBuildings).
+      const L = this.campAge;
       const campers = this.units.filter(u => u.camp && !u.gone && !u.wreck && !u.retreat).length;
+      const want = Math.min(9, 3 + Math.floor(L / 5));
       this.campT = (this.campT || 0) - dt;
-      if (campers < 3 && this.campT <= 0 && this.need("attackheli")) {
-        const at = this.spawnPoint(p, true);
-        if (at) { const u = this.spawn("attackheli", at); if (u) { u.camp = true; u.fireT = 1.5; } }
-        this.campT = 2.5;
-      } else if (!this.templates.attackheli) this.need("attackheli");
+      for (const t of ["attackheli", "heli", "heavyheli", "gunship"]) this.need(t);
+      if (campers < want && this.campT <= 0) {
+        const pool = campers < 3 ? [["attackheli", 1]] : [["attackheli", 3], ["heli", L < 12 ? 2 : 1], ...(L > 10 ? [["heavyheli", 3]] : [])];
+        const t = this.pick(pool), at = this.spawnPoint(p, true);
+        if (at && this.templates[t]) { const u = this.spawn(t, at); if (u) { u.camp = true; u.fireT = 1.5; } }
+        this.campT = campers < 3 ? 1.2 : 2;
+      }
+      if (L > 20 && this.templates.gunship && !this.units.some(u => u.role === "gunship" && !u.gone)) {
+        const u = this.spawn("gunship", { x: p.x + 150, z: p.z, yaw: 0 });
+        if (u) { u.camp = true; u.fireT = 3; this.g.say && this.g.say("GUNSHIP OVERHEAD", "warn"); }
+      }
     }
     const wantAir = stars >= 4 ? Math.min(6, 1 + Math.floor((stars - 4) / 7)) : 0;
     if (this.spawnT <= 0) {
@@ -862,6 +889,15 @@ export class Police {
   }
   gunshipStep(u, dt, p) {
     u.orbit = (u.orbit || 0) + dt * 0.22;
+    if (u.retreat) {
+      // widen the circle and climb away into the haze, then gone
+      u.gR = (u.gR || 140) + dt * 45; u.gY = (u.gY || 95) + dt * 6;
+      u.x = p.x + Math.cos(u.orbit) * u.gR; u.z = p.z + Math.sin(u.orbit) * u.gR; u.y = u.gY;
+      u.yaw = u.orbit + Math.PI;
+      if (u.gR > 420) { this.despawn(u); this.gunshipT = 25; return; }
+      this.pose(u, dt, 45);
+      return;
+    }
     u.x = p.x + Math.cos(u.orbit) * 140; u.z = p.z + Math.sin(u.orbit) * 140; u.y = 95;
     u.yaw = u.orbit + Math.PI;
     u.tilt = { x: 0, z: -0.35 };
@@ -905,8 +941,11 @@ export class Police {
     if (stars < 1 || Math.hypot(p.vx, p.vz) < 15 || this.histT < (this.airCd || 0)) return;
     const T = this.airLeft(p);
     if (T < 0.9) return;
+    // only where an interception was really coming: a cop already committed
+    // to cutting you off. A ramp on its own never draws one.
     const committed = this.units.find(u => u.cut && !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 160);
-    if (!committed && this.r() > Math.min(0.35, 0.175 + stars * 0.006)) return;
+    if (!committed) return;
+    if (this.r() > AIR_INTERCEPT_SHARE) return;            // and even then, most go unanswered
     const fast = this.fastestAir(stars);
     const ok = fast ? this.airDash(fast, p, T) : this.rampDash(p, T, stars);
     if (!ok) return;
@@ -1188,6 +1227,7 @@ export class Police {
       if (du < r) u.hp -= dmg * 1.6 * (1 - du / r);
     }
     this.g.city.propsNear(x, z, r, []).forEach(pr => this.g.smashProp(pr, (pr.x - x) * 2, 8, (pr.z - z) * 2));
+    this.g.hitBuildings && this.g.hitBuildings(x, z, r, dmg, y);
     this.g.shake(Math.max(0, 1 - d / 60) * 1.2);
   }
 

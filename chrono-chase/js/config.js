@@ -21,13 +21,14 @@ export const CAR = {
   driftOnSpeed: [13, 23],  // speed band where drifting starts to kick in
   driftOnSteer: [0.42, 0.82],
   yawRateLow: 2.3, yawRateHigh: 1.25,
-  rocketThrust: 34, rocketSpool: 0.09,
+  rocketThrust: 34, rocketSpool: 0.09, rocketTilt: 1.6,   // tilt: how much of the thrust a W / S lean puts along the ground
   radius: 0.92, length: 4.26, width: 1.72,
   hp: 100
 };
 
 export const SKILLS = {
   warpCost: 15, rewindCost: 15,
+  dashMin: 24, dashExit: 16,          // Q from a standstill (or hovering): metres shoved, and speed you come out with
   charges: 5, chargeTime: 5,
   shiftCostPerSec: 30, rocketCostPerSec: 20,
   regenPerSec: 5,          // 10 s to 50 %, 20 s to 100 %

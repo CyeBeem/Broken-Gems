@@ -8,7 +8,7 @@
    Shift and Space drain while held, tick by tick (every tenth of a second). */
 
 import { SKILLS, CAR } from "./config.js";
-import { copyCar, predict } from "./player.js";
+import { copyCar, predict, stepCar } from "./player.js";
 import { clamp } from "./util.js";
 
 export class Skills {
@@ -37,9 +37,9 @@ export class Skills {
     ch.sort((a, b) => b - a);
   }
 
-  record(car, dt) {
+  record(car, dt, life) {
     this.histT += dt;
-    this.hist.push({ t: this.histT, s: copyCar(car) });
+    this.hist.push({ t: this.histT, s: copyCar(car), life });
     while (this.hist.length > 2 && this.hist[0].t < this.histT - 1.5) this.hist.shift();
   }
 
@@ -75,14 +75,42 @@ export class Skills {
 
   canUse(kind) { return this.ready(kind) > 0 && this.energy >= SKILLS.warpCost && !this.stop; }
 
-  /* Q: run the car one second forward with the controls held and put it there. */
+  /* Q: run the car one second forward with the controls held and put it there.
+     Whatever direction is held, the jump goes that way: W ahead, S back,
+     A / D sideways. If plain physics would barely carry the car there --
+     parked, hovering on the rocket, nose against a wall -- it dashes
+     instead, a straight shove in that direction (walls still stop it). */
   warpTo(car, ctl, city) {
-    const path = [];
-    const s = predict(car, { steer: ctl.steer, throttle: ctl.throttle, brake: ctl.brake, boost: this.boost, rocket: false }, 1, city, path);
+    let path = [];
+    const rk = !!(ctl.rocket && this.rocket);
+    let s = predict(car, { steer: ctl.steer, throttle: ctl.throttle, brake: ctl.brake, boost: this.boost, rocket: rk }, 1, city, path);
+    const fwd = (ctl.throttle > 0.3 ? 1 : 0) - (ctl.brake > 0.3 ? 1 : 0), side = Math.abs(ctl.steer) > 0.3 ? Math.sign(ctl.steer) : 0;
+    if (fwd || side) {
+      const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw), lx = Math.cos(car.yaw), lz = -Math.sin(car.yaw);
+      // W with steering is a curve that physics already draws; otherwise the held keys set the line
+      const f = fwd, l = fwd > 0 ? side * 0.5 : side;
+      let dx = fx * f + lx * l, dz = fz * f + lz * l;
+      const n = Math.hypot(dx, dz); dx /= n; dz /= n;
+      const got = (s.x - car.x) * dx + (s.z - car.z) * dz;
+      const len = fwd > 0 ? Math.max(SKILLS.dashMin, Math.hypot(car.vx, car.vz)) : SKILLS.dashMin;
+      if (got < len * 0.6) {
+        path = [];
+        s = copyCar(car);
+        const hold = { steer: 0, throttle: 0, brake: 0, boost: false, rocket: rk };
+        for (let k = 0; k < 60; k++) {
+          s.vx = dx * len; s.vz = dz * len; s.yawRate = 0;
+          stepCar(s, hold, 1 / 60, city);
+          if (k % 4 === 0) path.push({ x: s.x, y: s.y, z: s.z, yaw: s.yaw });
+        }
+        // come out with your own momentum -- plus some go, if the dash was forward
+        s.vx = car.vx; s.vz = car.vz;
+        if (fwd > 0) { const vf = s.vx * fx + s.vz * fz; if (vf < SKILLS.dashExit) { s.vx += fx * (SKILLS.dashExit - vf); s.vz += fz * (SKILLS.dashExit - vf); } }
+      }
+    }
     path.push({ x: s.x, y: s.y, z: s.z, yaw: s.yaw });
     this.energy -= SKILLS.warpCost;
     this.spend("warp");
-    return { state: s, path };
+    return { state: s, path, ahead: 1 };
   }
   /* E: where you were a second ago, with the speed you had then. */
   rewindTo(car) {
@@ -94,7 +122,7 @@ export class Skills {
     this.energy -= SKILLS.rewindCost;
     this.spend("rewind");
     this.hist = this.hist.filter(e => e.t <= h.t);
-    return { state: copyCar(h.s), path };
+    return { state: copyCar(h.s), path, life: h.life };
   }
 
   addEnergy(pct) { this.energy = clamp(this.energy + pct, 0, SKILLS.overflowMax); }

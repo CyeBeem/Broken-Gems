@@ -79,6 +79,12 @@ export function stepCar(s, c, dt, city) {
     s.drift = damp(s.drift, 0, 1, dt);
     s.pitch = damp(s.pitch || 0, ((c.throttle || 0) - (c.brake || 0)) * 0.32, 3, dt);
     vf *= Math.exp(-0.05 * dt);
+    // on the rocket, the nose tipped forward (or back) aims part of the thrust
+    // along the ground -- so a car that lifted off from a standstill can get going
+    if (s.spool > 0.05) {
+      const push = CAR.rocketThrust * s.spool * Math.sin(s.pitch) * CAR.rocketTilt;
+      if ((push > 0 && vf < CAR.maxSpeed * 0.75) || (push < 0 && vf > -CAR.maxSpeed * 0.4)) vf += push * dt;
+    }
   }
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
 
@@ -130,6 +136,7 @@ export function stepCar(s, c, dt, city) {
     const vSurf = vfNow * slope;
     if (thrust > CAR.gravity) { s.onGround = false; s.vy = Math.max(s.vy, 0.5); }
     else if (s.vy > vSurf + 1.2 && s.y > g - 0.05) { s.onGround = false; s.launched = 1; }   // off the lip
+    else if (s.y > g + 0.6) { s.onGround = false; }                                           // the roof went out from under you
     else { s.vy = vSurf; s.y = g; }
   }
   if (!s.onGround) {
