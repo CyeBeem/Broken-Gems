@@ -41,7 +41,7 @@ export default {
       if (![score, stars, time].every(Number.isFinite) || score < 0 || stars < 0 || stars > 60 || time < 0 || time > 86400)
         return json({ error: "bad numbers" }, 400);
       // plausibility: points and stars can only come so fast
-      if (score > (time + 60) * 2500 || stars > 3 + time / 15) return json({ error: "run did not add up" }, 400);
+      if (score > (time + 60) * 2500 || stars > 5 + time / 8) return json({ error: "run did not add up" }, 400);
 
       const ip = await sha((req.headers.get("cf-connecting-ip") || "?") + (env.SALT || "cc"));
       const now = Date.now();
