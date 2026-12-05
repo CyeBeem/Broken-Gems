@@ -77,6 +77,9 @@ function hydrant() {
   n.put("sign_red", lathe([[0.16, 0], [0.16, 0.08], [0.12, 0.1], [0.12, 0.55], [0.15, 0.58], [0.15, 0.62], [0.11, 0.66], [0.06, 0.74], [0.001, 0.76]], 12));
   n.put("sign_red", cylinder(0.06, 0.06, 0.4, 8), X().rz(PI / 2).t(0, 0.45, 0));
   n.put("chrome", cylinder(0.05, 0.05, 0.06, 8), X().rx(PI / 2).t(0, 0.42, 0.14));
+  for (const s of [-1, 1]) n.put("metal_dark", cylinder(0.068, 0.068, 0.04, 8), X().rz(PI / 2).t(s * 0.2, 0.45, 0));   // outlet caps
+  n.put("metal_dark", cylinder(0.028, 0.028, 0.05, 5), X().t(0, 0.77, 0));                                      // bonnet nut
+  for (let k = 0; k < 6; k++) { const a = k / 6 * PI * 2; n.put("metal_dark", cylinder(0.012, 0.012, 0.025, 6), X().t(Math.cos(a) * 0.145, 0.09, Math.sin(a) * 0.145)); }
   n.extras = { kind: "prop", mass: 2, size: [0.4, 0.8, 0.35], name: "hydrant", spray: true };
   return n;
 }
@@ -87,6 +90,7 @@ function bench() {
   for (const s of [-1, 1]) {
     n.put("metal_dark", box(0.06, 0.46, 0.06), X().t(s * 0.75, 0.23, 0.15));
     n.put("metal_dark", box(0.06, 0.9, 0.06), X().rx(-0.2).t(s * 0.75, 0.45, -0.25));
+    n.put("metal_dark", box(0.06, 0.04, 0.5), X().t(s * 0.75, 0.42, -0.02));                  // seat rail under the slats
   }
   n.extras = { kind: "prop", mass: 2, size: [1.9, 1.0, 0.6], name: "bench" };
   return n;
@@ -101,8 +105,15 @@ function trash_can() {
 function newspaper_box() {
   const n = new Node("newspaper_box");
   n.put("sign_blue", roundBox(0.5, 0.9, 0.45, 0.04, 1), X().t(0, 0.75, 0));
-  n.put("glass", box(0.36, 0.22, 0.01), X().t(0, 0.95, 0.23));
+  // framed window with a newspaper behind it, coin box, legs on a foot plate
+  n.put("metal_dark", roundBox(0.4, 0.27, 0.02, 0.01, 1), X().t(0, 0.95, 0.228));
+  n.put("sign_white", box(0.32, 0.19, 0.01), X().t(0, 0.95, 0.236));
+  for (let k = 0; k < 3; k++) n.put("plastic_black", box(0.26 - k * 0.06, 0.012, 0.004), X().t(-0.01, 1.01 - k * 0.045, 0.242));
+  n.put("glass", box(0.34, 0.21, 0.006), X().t(0, 0.95, 0.246));
+  n.put("metal_dark", roundBox(0.16, 0.12, 0.08, 0.02, 1), X().t(0.12, 1.25, 0.12));
+  n.put("metal_dark", roundBox(0.42, 0.05, 0.02, 0.01, 1), X().t(0, 0.7, 0.231));
   for (const s of [-1, 1]) n.put("metal_dark", box(0.04, 0.3, 0.04), X().t(s * 0.2, 0.15, 0));
+  n.put("metal_dark", box(0.5, 0.02, 0.36), X().t(0, 0.01, 0));
   n.extras = { kind: "prop", mass: 1, size: [0.5, 1.2, 0.45], name: "newspaper box" };
   return n;
 }
@@ -125,7 +136,10 @@ function mailbox() {
 function cone() {
   const n = new Node("cone");
   n.put("stripe_orange", cylinder(0.04, 0.17, 0.7, 12), X().t(0, 0.37, 0));
-  n.put("sign_white", cylinder(0.105, 0.128, 0.12, 12, { caps: false }), X().t(0, 0.42, 0));
+  // reflective bands lying on the cone (its radius at y is 0.17 - 0.13 (y - 0.02) / 0.7)
+  const cr = y => 0.17 - 0.13 * (y - 0.02) / 0.7 + 0.003;
+  n.put("sign_white", cylinder(cr(0.48), cr(0.36), 0.12, 16, { caps: false }), X().t(0, 0.42, 0));
+  n.put("sign_white", cylinder(cr(0.27), cr(0.22), 0.05, 16, { caps: false }), X().t(0, 0.245, 0));
   n.put("plastic_black", box(0.42, 0.03, 0.42), X().t(0, 0.015, 0));
   n.extras = { kind: "prop", mass: 0.3, size: [0.42, 0.72, 0.42], name: "cone" };
   return n;
@@ -176,6 +190,10 @@ function bus_stop() {
   n.put("emit_cyan", box(1.2, 1.8, 0.04), X().t(1.0, 1.35, -0.7));                               // ad panel
   n.put("emit_white", box(3.3, 0.03, 0.05), X().t(0, 2.45, 0.6));
   for (let k = 0; k < 4; k++) n.put("wood", box(2.0, 0.04, 0.1), X().t(-0.4, 0.5, -0.5 + k * 0.11));
+  for (const x of [-1.25, 0.45]) {
+    n.put("metal_dark", box(0.05, 0.04, 0.5), X().t(x, 0.46, -0.42));                          // seat brackets
+    n.put("metal_dark", box(0.05, 0.46, 0.05), X().t(x, 0.23, -0.25));
+  }
   n.extras = { kind: "prop", mass: 6, size: [3.6, 2.6, 1.6], name: "bus stop" };
   return n;
 }
@@ -251,7 +269,7 @@ function water_tank() {
   const n = new Node("water_tank");
   for (const [x, z] of [[-0.9, -0.9], [0.9, -0.9], [-0.9, 0.9], [0.9, 0.9]]) n.put("metal_dark", box(0.12, 2.0, 0.12), X().t(x, 1.0, z));
   n.put("wood", cylinder(1.3, 1.3, 2.4, 14), X().t(0, 3.2, 0));
-  n.put("metal_dark", lathe([[1.35, 0], [1.0, 0.5], [0.001, 0.9]], 14), X().t(0, 4.4, 0));
+  n.put("metal_dark", lathe([[1.35, 0], [1.0, 0.5], [0.001, 0.9]], 14), X().t(0, 4.38, 0));
   for (const y of [2.4, 3.2, 4.0]) n.put("metal_dark", torus(1.31, 0.03, 18, 3), X().t(0, y, 0));
   n.extras = { kind: "roof" };
   return n;

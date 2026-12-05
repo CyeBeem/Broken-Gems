@@ -7,6 +7,9 @@
 
 import { Node, X, roundBox, box, cylinder, lathe, torus, loft, rrect } from "../mesh.mjs";
 import { wheel, PI } from "./parts.mjs";
+import { bodyKit } from "./kit.mjs";
+import { endZ, plate } from "./surface.mjs";
+const lerp = (a, b, t) => a + (b - a) * t;
 
 /* A limb between two points (y, z) at lateral offset x: a rounded bar
    rotated in the YZ plane to join them. */
@@ -23,29 +26,35 @@ export function moto() {
   const WF = 0.78, WR = -0.74, R = 0.33;                // axle z, wheel radius
 
   // ── fairing, nose to tank ──
-  b.put(P, loft([
+  const FS = [
     { z: 0.36, pts: rrect(0.42, 0.66, 1.0, 0.1, 0.14, 3) },
     { z: 0.52, pts: rrect(0.6, 0.54, 1.08, 0.14, 0.2, 3) },
     { z: 0.78, pts: rrect(0.62, 0.56, 1.1, 0.14, 0.2, 3) },
     { z: 0.98, pts: rrect(0.42, 0.64, 1.02, 0.1, 0.16, 3) },
     { z: 1.06, pts: rrect(0.2, 0.75, 0.92, 0.06, 0.08, 3) }
-  ]));
+  ];
+  b.put(P, loft(FS));
+  const K = bodyKit(b, FS);
   for (const s of [-1, 1]) {
-    b.put(D, roundBox(0.012, 0.13, 0.44, 0.03, 1), X().t(s * 0.31, 0.78, 0.66));         // navy flank panel
-    b.put("emit_cyan", box(0.012, 0.018, 0.4), X().t(s * 0.316, 0.7, 0.66));
+    K.side(D, s, 0.46, 0.86, 0.72, 0.86, 0.004);                                          // navy flank panel, on the fairing
+    K.side("emit_cyan", s, 0.48, 0.84, 0.69, 0.71, 0.006);
   }
-  // windscreen raked back out of the fairing top
-  b.put("glass", loft([
-    { z: 0.7, pts: [[0.23, 1.33], [-0.23, 1.33], [-0.25, 1.36], [0.25, 1.36]] },
-    { z: 0.92, pts: [[0.23, 1.02], [-0.23, 1.02], [-0.26, 1.05], [0.26, 1.05]] }
-  ]));
-  b.put("plastic_black", box(0.5, 0.025, 0.05), X().t(0, 1.05, 0.9));
-  // nose: twin lamps, strobes low on the fairing
+  // windscreen: rises from a black foot on the fairing top, curved across,
+  // raked back toward the rider
+  const screen = (a, c) => {
+    const u = 2 * c - 1, base = K.topAt(0.865, 0.2 * u);
+    const top = [0.25 * u, 1.36 - 0.07 * u * u, 0.64];
+    return [lerp(base[0], top[0], a), lerp(base[1] - 0.012, top[1], a), lerp(base[2], top[2], a)];
+  };
+  b.put("glass", plate(screen, 3, 14, 0.006, { sink: 0.006, bottom: true, out: () => [0, 1, 0.8] }));
+  K.top("plastic_black", 0.835, 0.895, -0.215, 0.215, 0.012);                                 // screen foot
+  // nose: one wrapped headlamp across the fairing front, strobes below it
+  K.end("plastic_black", 1, -0.175, 0.175, 0.81, 0.915, 0.008);
+  K.end("head_light", 1, -0.16, 0.16, 0.825, 0.9, 0.016);
   for (const s of [-1, 1]) {
-    b.put("plastic_black", roundBox(0.15, 0.1, 0.04, 0.03, 2), X().t(s * 0.085, 0.86, 1.03));
-    b.put("head_light", roundBox(0.12, 0.07, 0.03, 0.025, 2), X().t(s * 0.085, 0.86, 1.05));
-    b.put(s > 0 ? "lightbar_red" : "lightbar_blue", lathe([[0.001, 0.06], [0.035, 0.055], [0.045, 0.02], [0.045, 0]], 10),
-      X().rx(PI / 2).t(s * 0.27, 0.66, 0.92));
+    // strobes set into the fairing nose, low down
+    b.put(s > 0 ? "lightbar_red" : "lightbar_blue", lathe([[0.001, 0.05], [0.035, 0.045], [0.045, 0.015], [0.045, -0.02]], 10),
+      X().rx(PI / 2).t(s * 0.14, 0.72, endZ(FS, s * 0.14, 0.72, 1) - 0.005));
   }
   // tank, seat, tail
   b.put(P, loft([
@@ -76,8 +85,8 @@ export function moto() {
   for (const s of [-1, 1]) {
     b.put("metal", cylinder(0.025, 0.03, 0.66, 8), X().rx(-0.32).t(s * 0.09, 0.62, 0.68));
     b.put("plastic_black", cylinder(0.024, 0.024, 0.12, 8), X().rz(PI / 2).t(s * 0.37, 1.07, 0.47));        // grips
-    b.put("plastic_black", box(0.02, 0.16, 0.02), X().rz(s * 0.25).t(s * 0.33, 1.17, 0.62));                // mirror stalks
-    b.put(P, roundBox(0.13, 0.07, 0.05, 0.02, 1), X().t(s * 0.37, 1.25, 0.62));
+    b.put("plastic_black", box(0.02, 0.2, 0.02), X().rz(-s * 0.46).t(s * 0.3, 1.16, 0.62));               // mirror stalks, out of the fairing top
+    b.put(P, roundBox(0.13, 0.07, 0.05, 0.02, 1), X().t(s * 0.36, 1.26, 0.62));
     b.put("metal_dark", box(0.12, 0.025, 0.05), X().t(s * 0.22, 0.4, 0.0));                                  // footpegs
   }
   b.put("metal_dark", cylinder(0.018, 0.018, 0.64, 8), X().rz(PI / 2).t(0, 1.07, 0.47));                     // bar

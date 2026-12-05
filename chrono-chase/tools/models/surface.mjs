@@ -64,10 +64,10 @@ export function ringInside(pts, x, y) {
 }
 /* The front-most (dir = 1) or rear-most (dir = -1) z where the solid covers
    (x, y): the nose or tail surface. */
-export function endZ(st, x, y, dir = 1) {
+export function endZ(st, x, y, dir = 1, depth = 0.8) {
   const end = dir > 0 ? st[st.length - 1].z : st[0].z;
   if (ringInside(ringAt(st, end), x, y)) return end;
-  let out = end, inn = end - dir * 0.8;
+  let out = end, inn = end - dir * (depth || 0.8);
   for (let k = 0; k < 28; k++) {
     const m = (out + inn) / 2;
     if (ringInside(ringAt(st, m), x, y)) inn = m; else out = m;
@@ -142,11 +142,15 @@ export function plate(S, na, nb, t, opts = {}) {
     }
     for (let k = 0; k < cells.length - 1; k++) { const a = base + k * 2; g.quad(a, a + 2, a + 3, a + 1); }
   };
-  const neg = v => v.map(x => -x);
-  wall([...Array(na + 1).keys()].map(i => [i, 0]), (i, j) => neg(DB[i][j]));
-  wall([...Array(na + 1).keys()].map(i => [i, nb]), (i, j) => DB[i][j]);
-  wall([...Array(nb + 1).keys()].map(j => [0, j]), (i, j) => neg(DA[i][j]));
-  wall([...Array(nb + 1).keys()].map(j => [na, j]), (i, j) => DA[i][j]);
+  // edges under ~5 mm tall are not worth their triangles: from any distance
+  // a seam or a decal reads the same without them
+  if (opts.walls ?? (t + Math.max(0, sink) >= 0.005)) {
+    const neg = v => v.map(x => -x);
+    wall([...Array(na + 1).keys()].map(i => [i, 0]), (i, j) => neg(DB[i][j]));
+    wall([...Array(na + 1).keys()].map(i => [i, nb]), (i, j) => DB[i][j]);
+    wall([...Array(nb + 1).keys()].map(j => [0, j]), (i, j) => neg(DA[i][j]));
+    wall([...Array(nb + 1).keys()].map(j => [na, j]), (i, j) => DA[i][j]);
+  }
   return fixWinding(g);
 }
 

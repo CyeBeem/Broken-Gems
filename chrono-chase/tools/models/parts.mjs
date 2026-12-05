@@ -36,15 +36,15 @@ export function wheel(parent, name, x, y, z, r, w, opts = {}) {
     ? [[rr + 0.006, hw * 0.84 * sgn], [rr + sw * 0.45, hw * sgn], [r - sw * 0.12, hw * 0.9 * sgn]]
     : [[rr + 0.005, hw * 0.82 * sgn], [rr + 0.018, hw * 0.94 * sgn], [rr + sw * 0.45, hw * sgn], [r - sw * 0.2, hw * 0.97 * sgn], [r - sw * 0.07, hw * 0.86 * sgn]];
   const tyre = [...wall(1), ...tread, ...wall(-1).reverse()];
-  put("rubber", latheSolid(tyre, lite ? 14 : 26, 0.5));
+  put("rubber", latheSolid(tyre, lite ? 18 : 26, 0.5));
 
   // ── rim: barrel (dark inside) and the rolled outer lip ──
-  put("metal_dark", latheSolid([[rr + 0.004, hw * 0.8], [rr - 0.012, hw * 0.8], [rr - 0.012, -hw * 0.8], [rr + 0.004, -hw * 0.8]], lite ? 12 : 18, 0.5));
-  put(rimMat, latheSolid([[rr + 0.012, hw * 0.8], [rr + 0.013, hw * 0.87], [rr + 0.004, hw * 0.93], [rr - 0.014, hw * 0.91], [rr - 0.022, hw * 0.84], [rr - 0.02, hw * 0.78]], lite ? 14 : 24, 0.5));
+  put("metal_dark", latheSolid([[rr + 0.004, hw * 0.8], [rr - 0.012, hw * 0.8], [rr - 0.012, -hw * 0.8], [rr + 0.004, -hw * 0.8]], lite ? 10 : 18, 0.5));
+  put(rimMat, latheSolid([[rr + 0.012, hw * 0.8], [rr + 0.013, hw * 0.87], [rr + 0.004, hw * 0.93], [rr - 0.014, hw * 0.91], [rr - 0.022, hw * 0.84], [rr - 0.02, hw * 0.78]], lite ? 16 : 24, 0.5));
 
   if (lite) {
     // pressed dish: flat ring, a step down, the hub boss -- solid, nothing to see through
-    put(rimMat, latheSolid([[0, hw * 0.66], [rr * 0.24, hw * 0.66], [rr * 0.32, hw * 0.6], [rr * 0.62, hw * 0.58], [rr * 0.72, hw * 0.66], [rr - 0.016, hw * 0.8], [rr - 0.016, hw * 0.4], [0, hw * 0.4]], 14, 0.4));
+    put(rimMat, latheSolid([[0, hw * 0.66], [rr * 0.24, hw * 0.66], [rr * 0.32, hw * 0.6], [rr * 0.62, hw * 0.58], [rr * 0.72, hw * 0.66], [rr - 0.016, hw * 0.8], [rr - 0.016, hw * 0.4], [0, hw * 0.4]], 16, 0.4));
     // vents round the dish, so you can see it turn
     const nv = Math.max(4, Math.min(spokes || 5, 6));
     for (let k = 0; k < nv; k++) {

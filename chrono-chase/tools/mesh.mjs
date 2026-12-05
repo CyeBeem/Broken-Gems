@@ -215,6 +215,15 @@ export function lathe(profile, seg = 20, opts = {}) {
     g.quad(a, b, b + 1, a + 1);
   }
   g.smooth();
+  // smooth() takes its normals from the winding, which depends on which way
+  // the profile runs: vote on the whole surface pointing away from the axis
+  // and turn it all round if it points in (else it renders inside out)
+  let vote = 0;
+  for (let k = 0; k < g.p.length; k += 3) vote += g.n[k] * g.p[k] + g.n[k + 2] * g.p[k + 2];
+  if (vote < 0) {
+    for (let k = 0; k < g.n.length; k++) g.n[k] = -g.n[k];
+    for (let k = 0; k < g.i.length; k += 3) { const t = g.i[k + 1]; g.i[k + 1] = g.i[k + 2]; g.i[k + 2] = t; }
+  }
   if (opts.flat) flatten(g);
   return fixWinding(g);
 }

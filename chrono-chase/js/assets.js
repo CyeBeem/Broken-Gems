@@ -17,7 +17,7 @@ const FLASH = { lightbar_red: 1, lightbar_blue: 2, signal_amber: 3 };
 const TRAFFIC = { tl_red: 4, tl_amber: 5, tl_green: 6 };
 
 export function loadGLB(name, base = "models/") {
-  if (!cache.has(name)) cache.set(name, loader.loadAsync(`${base}${name}.glb?v=1`).then(g => g.scene));
+  if (!cache.has(name)) cache.set(name, loader.loadAsync(`${base}${name}.glb?v=2`).then(g => g.scene));
   return cache.get(name);
 }
 
