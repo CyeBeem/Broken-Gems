@@ -309,7 +309,7 @@ function unmarked() {
   for (const [m, x] of [["lightbar_red", -0.2], ["lightbar_blue", 0.2]]) c.K.end(m, 1, x - 0.08, x + 0.08, 0.738, 0.782, 0.014);
   const gy = c.C.at(-1.42, 4.5)[1];
   lightbar(c.b, gy - 0.05, -1.42, 1.0, "dash");
-  c.b.put("interior", box(W * 0.8, 0.02, 0.34), X().t(0, gy - 0.085, -1.4));                // parcel shelf
+
   return c.root;
 }
 function hatchback() {

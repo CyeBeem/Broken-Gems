@@ -251,6 +251,7 @@ export class Audio {
      throttle open it up -- on the gas it's loud and bright, lifting off
      it drops to a muffled burble. */
   engineSamples(t, rpm, thr, boost) {
+    if (!(rpm > 0) || !Number.isFinite(rpm + thr + boost)) return;     // never hand the audio graph a NaN
     const S = this.engS, n = S.layers.length, lr = Math.log(rpm);
     let w = S.layers.map(() => 0);
     if (rpm <= S.layers[0].rpm) w[0] = 1;

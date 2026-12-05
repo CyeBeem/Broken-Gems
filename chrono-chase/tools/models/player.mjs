@@ -208,14 +208,7 @@ export function build() {
     body.put("plastic_black", cylinder(0.037, 0.037, 0.01, 14), X().rx(PI / 2).t(s * 0.42, 0.272, -2.17));
   });
 
-  // ── cabin seen through the glass ─────────────────────────────────────────
-  both(s => {
-    body.put("interior", roundBox(0.5, 0.5, 0.12, 0.05, 2), X().rx(-0.18).t(s * 0.36, 0.86, -0.42));
-    body.put("interior", roundBox(0.5, 0.12, 0.5, 0.04, 2), X().t(s * 0.36, 0.55, -0.15));
-  });
-  body.put("interior", roundBox(1.36, 0.16, 0.3, 0.06, 2), X().t(0, 0.8, 0.42));
-  body.put("plastic_black", torus(0.17, 0.018, 16, 5), X().rx(PI / 2 - 0.35).t(0.36, 0.9, 0.22));
-  body.put("plastic_black", box(0.04, 0.04, 0.2), X().rx(-0.35).t(0.36, 0.86, 0.32));     // column
+  // (no cabin: the glass is dark mirror, nothing behind it is ever seen)
 
   // ── wheels ───────────────────────────────────────────────────────────────
   for (const [nm, s, z] of [["wheel_FL", 1, FA], ["wheel_FR", -1, FA], ["wheel_RL", 1, RA], ["wheel_RR", -1, RA]]) {
