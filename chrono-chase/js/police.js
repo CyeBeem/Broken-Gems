@@ -940,7 +940,9 @@ export class Police {
     this.airEp = true;
     if (stars < 1 || Math.hypot(p.vx, p.vz) < 15 || this.histT < (this.airCd || 0)) return;
     const T = this.airLeft(p);
-    if (T < 0.9) return;
+    // a real jump only -- a hop off a kerb or a lip is not "in the air"
+    const a = this.airAcc(p), apex = p.y - this.g.city.groundAt(p.x, p.z) + (a < 0 && p.vy > 0 ? p.vy * p.vy / (2 * -a) : 0);
+    if (T < 1.4 || (a < 0 && apex < 5)) return;
     // only where an interception was really coming: a cop already committed
     // to cutting you off. A ramp on its own never draws one.
     const committed = this.units.find(u => u.cut && !u.gone && !u.wreck && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 160);
