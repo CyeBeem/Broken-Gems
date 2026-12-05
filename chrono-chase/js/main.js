@@ -54,13 +54,33 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
    inside solid haze and fade up as you close in -- nothing pops.
    Fog density times the streaming radius is kept at ~1.67 on every
    quality setting so the closing band sits in the same place. */
+// (the view-space position is interpolated and its length taken per pixel:
+// the ground is a few huge triangles, so a distance worked out at their
+// corners and blended across would be wildly wrong)
+THREE.ShaderChunk.fog_pars_vertex = `#ifdef USE_FOG
+  varying float vFogDepth;
+  varying vec3 vFogPos;
+#endif`;
 THREE.ShaderChunk.fog_vertex = `#ifdef USE_FOG
-  vFogDepth = length( mvPosition.xyz );
+  vFogDepth = - mvPosition.z;
+  vFogPos = mvPosition.xyz;
+#endif`;
+THREE.ShaderChunk.fog_pars_fragment = `#ifdef USE_FOG
+  uniform vec3 fogColor;
+  varying float vFogDepth;
+  varying vec3 vFogPos;
+  #ifdef FOG_EXP2
+    uniform float fogDensity;
+  #else
+    uniform float fogNear;
+    uniform float fogFar;
+  #endif
 #endif`;
 THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
   #ifdef FOG_EXP2
-    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
-    fogFactor = max( fogFactor, smoothstep( 1.2, 1.62, fogDensity * vFogDepth ) );
+    float fogDist = length( vFogPos );
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * fogDist * fogDist );
+    fogFactor = max( fogFactor, smoothstep( 1.2, 1.62, fogDensity * fogDist ) );
   #else
     float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
   #endif
@@ -721,7 +741,20 @@ function step(dt) {
     if (G.headRef === undefined || Math.abs(wrapAngle(hd - G.headRef)) > 0.45) { G.headRef = hd; G.straightT = 0; G.rbAsked = false; }
     else G.straightT = (G.straightT || 0) + wdt;
   } else G.straightT = Math.max(0, (G.straightT || 0) - wdt * 2);
-  G.predictable = (G.straightT || 0) > 5;
+  // weaving -- left, right, left at every junction -- is just as easy to
+  // read: over the last eight seconds it still heads one way (a diagonal)
+  G.trailT = (G.trailT || 0) + wdt;
+  if (G.trailT >= 0.5) {
+    G.trailT = 0;
+    const T = G.trail = G.trail || [];
+    T.push({ x: c.x, z: c.z });
+    if (T.length > 17) T.shift();
+    let path = 0; for (let k = 1; k < T.length; k++) path += Math.hypot(T[k].x - T[k - 1].x, T[k].z - T[k - 1].z);
+    const nx = T[T.length - 1].x - T[0].x, nz = T[T.length - 1].z - T[0].z, net = Math.hypot(nx, nz), secs = (T.length - 1) * 0.5;
+    G.weave = T.length >= 13 && path > 180 && net / path > 0.58 && (G.straightT || 0) < 5 ? { dx: nx / net, dz: nz / net, v: net / secs } : null;
+  }
+  if (G.mode !== "play" || sp < 10) G.weave = null;
+  G.predictable = (G.straightT || 0) > 5 || !!G.weave;
   if ((G.straightT || 0) > 9 && !G.rbAsked && G.stars >= 2) { G.wantRoadblock = true; G.rbAsked = true; G.rbAt = G.straightT; }
   if (G.rbAsked && (G.straightT || 0) > (G.rbAt || 0) + 12) { G.wantRoadblock = true; G.rbAt = G.straightT; }
 

@@ -457,6 +457,7 @@ export class Police {
   ambush(p) {
     const city = this.g.city, sp = Math.hypot(p.vx, p.vz);
     if (sp < 18) return;
+    if (this.g.weave) return this.weaveAmbush(p, this.g.weave);
     const alongZ = Math.abs(p.vz) > Math.abs(p.vx);
     if (alongZ ? !city.onRoadZ(p.x) : !city.onRoadX(p.z)) return;
     const dir = Math.sign(alongZ ? p.vz : p.vx), run = alongZ ? p.z : p.x, line = city.roadLine(alongZ ? p.x : p.z);
@@ -473,6 +474,25 @@ export class Police {
     if (!u) return;
     u.vx = u.vz = 0; u.ambush = true; u.goal = this.goal();
     u.cut = { x: jx, z: jz, alongZ }; u.cutT = 9;
+  }
+  /* A weaver crosses the junctions along their diagonal: wait at the one
+     they'll pass in about three seconds, on a street they'll leave by. */
+  weaveAmbush(p, W) {
+    const city = this.g.city;
+    const t = 3 + this.r() * 0.8;
+    const jx = city.roadLine(p.x + W.dx * W.v * t), jz = city.roadLine(p.z + W.dz * W.v * t);
+    if (((jx - p.x) * W.dx + (jz - p.z) * W.dz) < W.v * 1.8) return;           // too close to set up
+    // the two ways out of that junction along the weave
+    const outs = [{ x: Math.sign(W.dx) || 1, z: 0 }, { x: 0, z: Math.sign(W.dz) || 1 }];
+    const o = outs[this.r() < Math.abs(W.dx) / (Math.abs(W.dx) + Math.abs(W.dz)) ? 0 : 1];
+    const wait = this.g.skills && this.g.skills.boost ? 14 : 24;
+    const sx = jx + o.x * wait, sz = jz + o.z * wait;
+    if (city.walls(sx, sz, 3).length) return;
+    const pool = this.rosterFor(this.g.stars, false).filter(([t]) => ["car", "hover", "chrono"].includes(UNITS[t].role));
+    const u = this.spawn(this.pick(pool.length ? pool : [["cruiser", 1]]), { x: sx, z: sz, yaw: Math.atan2(jx - sx, jz - sz) }, { mode: "intercept" });
+    if (!u) return;
+    u.vx = u.vz = 0; u.ambush = true; u.goal = this.goal();
+    u.cut = { x: jx, z: jz, alongZ: o.x !== 0 }; u.cutT = 9;
   }
   goal() { return GOALS[Math.min(2, Math.floor(this.r() * 3))]; }
   /* Seconds to cover d metres from the current speed with the lunge's acceleration. */
