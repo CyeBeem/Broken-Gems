@@ -342,13 +342,13 @@ function razeBuilding(b, c) {
 function copContacts(c) {
   const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
   const sp = Math.hypot(c.vx, c.vz), velYaw = Math.atan2(c.vx, c.vz);
-  let near = 0, close = 0, heliD = 0, touch = false;
+  let near = 0, close = 0, heliD = 0, heliX = 0, heliZ = 0, touch = false;
   const sirens = [];
   for (const u of G.police.units) {
     if (u.gone) continue;
     const dx = u.x - c.x, dz = u.z - c.z, d = Math.hypot(dx, dz);
     if (u.dash && !u.dash.hit && !u.wreck) airContact(c, u);
-    if (AIR_ROLES.has(u.role)) { if ((u.role === "heli") && !u.wreck && (!heliD || d < heliD)) heliD = d; if (d < 120 && !u.wreck) near++; continue; }
+    if (AIR_ROLES.has(u.role)) { if (u.role === "heli" && !u.wreck && (!heliD || d < heliD)) { heliD = d; heliX = u.x; heliZ = u.z; } if (d < 120 && !u.wreck) near++; continue; }
     if (u.wreck) continue;
     if (u.lights && d < 160) sirens.push({ x: u.x, z: u.z, vx: u.vx, vz: u.vz, id: u.id, d });
     if (d < 90) near++;
@@ -429,7 +429,7 @@ function copContacts(c) {
   }
   sirens.sort((a, b) => a.d - b.d);
   G.copsNear = near;
-  return { close, sirens, heliD, touch };
+  return { close, sirens, heliD, heli: heliD ? { d: heliD, x: heliX, z: heliZ } : null, touch };
 }
 
 /* ── being hit ──────────────────────────────────────────────────────────── */
@@ -881,8 +881,9 @@ function frame(dtReal) {
   if (audio.ok) {
     audio.listener = { x: camera.position.x, z: camera.position.z, yaw: Math.atan2(c.x - camera.position.x, c.z - camera.position.z), vx: c.vx, vz: c.vz };
     const cc = G.contacts || { sirens: [], heliD: 0 };
-    if (live) audio.update(dtReal, { speed: sp, throttle: G.ctl.throttle, drift: c.drift, onGround: c.onGround, boost: G.skills.boost, rocket: c.spool },
-      { sirens: G.mode === "play" ? cc.sirens : [], heli: cc.heliD });
+    if (live) audio.update(dtReal, { speed: sp, throttle: G.ctl.throttle, drift: c.drift, onGround: c.onGround, boost: G.skills.boost, rocket: c.spool, vy: c.vy },
+      { sirens: G.mode === "play" ? cc.sirens : [], heli: cc.heli, gunship: G.police.units.find(u => u.role === "gunship" && !u.gone && !u.wreck), rain: rain.material.uniforms.uRate.value,
+        jets: G.police.units.filter(u => u.role === "jet" && !u.gone && !u.wreck).map(u => ({ id: u.id, x: u.x, y: u.y, z: u.z, vx: u.vx, vy: u.vy || 0, vz: u.vz })) });
     const lvl = clamp(0.12 + G.copsNear * 0.07 + G.stars / 28 + (G.skills.boost ? 0.15 : 0), 0, 1);
     music.update(dtReal, lvl, !!G.stop && stopScale(G.stop) < 0.2, G.mode === "menu" || G.mode === "dead");
   }

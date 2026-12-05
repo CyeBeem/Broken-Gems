@@ -705,7 +705,7 @@ export class Police {
       u.fireT = 4.0;
     } else {
       // machine gun burst
-      this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.7, (x, z) => { for (let k = 0; k < 6; k++) this.bullet(u, x + (this.r() - 0.5) * 1.5, 0.8, z + (this.r() - 0.5) * 1.5, 2, 4, [1, 0.8, 0.4]); });
+      this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.7, (x, z) => { for (let k = 0; k < 6; k++) this.bullet(u, x + (this.r() - 0.5) * 1.5, 0.8, z + (this.r() - 0.5) * 1.5, 2, 4, [1, 0.8, 0.4]); this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(u.x, u.z, 6); });
       u.fireT = 2.6 + this.r();
     }
   }
@@ -774,7 +774,7 @@ export class Police {
       u.fireT -= dt;
       if (u.fireT <= 0 && u.dist < 90) {
         if (u.def.rockets) { for (let k = 0; k < 2; k++) this.shell(p.x + p.vx * 1.2 + (this.r() - 0.5) * 6, p.z + p.vz * 1.2 + (this.r() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u); u.fireT = 4; }
-        else { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); }); u.fireT = 3.2; }
+        else { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(u.x, u.z, 8); }); u.fireT = 3.2; }
       }
     }
     this.pose(u, dt, sp);
@@ -1131,6 +1131,7 @@ export class Police {
       if (s.kind === "shell") {
         s.t -= cdt;
         if (s.t > 0) {
+          if (s.t < 1.1 && !s.heard) { s.heard = true; this.g.audio && this.g.audio.incoming && this.g.audio.incoming(s.x, s.z, s.t); }
           // a streak falling in for the last half second
           if (s.t < 0.5) fx.rib.add([{ x: s.x, y: 2 + s.t * 120, z: s.z }, { x: s.x, y: s.t * 120, z: s.z }], 0.22, 3, 1.6, 0.6, 1);
           return true;
@@ -1149,6 +1150,7 @@ export class Police {
         s.px = x; s.py = y; s.pz = z;
         if (k < 1) return true;
         fx.spark(x, y + 0.05, z, 3);
+        this.g.audio && this.g.audio.impact && this.g.audio.impact(x, z);
         fx.smokePuff(x, y + 0.2, z, 1, { s0: 0.35, s1: 2.4, life: 0.9, c: 0.32, a: 0.4, spread: 0.3, vy: 3.5 });
         const dx = x - p.x, dz = z - p.z;
         if (dx * dx + dz * dz < 5.3 && Math.abs(p.y - y) < 2.5) { this.g.damage(s.dmg, "bullet"); fx.spark(p.x, p.y + 0.9, p.z, 5); }
