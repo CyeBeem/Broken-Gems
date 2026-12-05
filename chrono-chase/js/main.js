@@ -81,6 +81,14 @@ THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
     float fogDist = length( vFogPos );
     float fogFactor = 1.0 - exp( - fogDensity * fogDensity * fogDist * fogDist );
     fogFactor = max( fogFactor, smoothstep( 1.2, 1.62, fogDensity * fogDist ) );
+    #ifdef CITY_FADE
+      // the streamed city dissolves into the sky before its edge, so a new
+      // block never appears as a fog-coloured cut-out against the skyline:
+      // it fades in, pixel by pixel, as you close on it
+      float cityOut = smoothstep( 1.18, 1.56, fogDensity * fogDist );
+      float ign = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+      if ( cityOut > ign * 0.98 + 0.01 ) discard;
+    #endif
   #else
     float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );
   #endif

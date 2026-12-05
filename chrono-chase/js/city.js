@@ -562,6 +562,7 @@ export class City {
           totalEmissiveRadiance += bEmit;`);
       sh.fragmentShader = withoutPointLights(sh.fragmentShader);
     };
+    mat.defines = { ...(mat.defines || {}), CITY_FADE: "" };
     this.buildings = new THREE.InstancedMesh(geo, mat, cap);
     this.buildings.count = 0;
     this.buildings.frustumCulled = false;
@@ -571,6 +572,7 @@ export class City {
   // ── props ─────────────────────────────────────────────────────────────────
   async buildProps() {
     this.propMat = vaMaterial({ instanced: true });
+    this.propMat.defines = { ...(this.propMat.defines || {}), CITY_FADE: "" };
     this.debrisMat = vaMaterial({});
     this.propGeo = {};
     await Promise.all(PROP_TYPES.map(async t => { this.propGeo[t] = await propGeometry(t); }));
@@ -630,6 +632,7 @@ export class City {
           }
           diffuseColor.rgb = col * f * 2.6;`);
     };
+    mat.defines = { ...(mat.defines || {}), CITY_FADE: "" };
     this.signs = new THREE.InstancedMesh(geo, mat, cap);
     this.signs.count = 0; this.signs.frustumCulled = false;
     this.scene.add(this.signs);
