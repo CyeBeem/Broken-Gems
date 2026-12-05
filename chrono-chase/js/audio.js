@@ -1,17 +1,20 @@
-/* All sound is made here -- no recordings, nothing borrowed.
+/* All of the game's sound.
 
-   Effects come from the baked bank (js/sfx/recipes.js, rendered in a worker
-   when audio starts): physically modelled blasts, impacts, guns and loops,
-   several variants of each so nothing repeats exactly. In the world they
-   behave like sound does: quieter and darker with distance, panned, and
-   LATE -- a shell going off 300 m away is seen first and heard a beat
-   after; a jet is heard from where it was, not where it is, with doppler.
-   Big blasts close by squeeze everything else for a moment.
+   Effects are real recordings (CC0, from freesound.org -- see sfx/CREDITS.txt),
+   cut, looped and levelled into /sfx and listed in js/sfx/samples.js: several
+   takes of each so nothing repeats exactly. Anything without a recording
+   falls back to the procedural bank (js/sfx/recipes.js, baked in a worker).
+   In the world they behave like sound does: quieter and darker with
+   distance, panned, and LATE -- a shell going off 300 m away is seen first
+   and heard a beat after; a jet is heard from where it was, not where it
+   is, with doppler. Big blasts close by squeeze everything else for a moment.
 
-   The engine is a live physical model (js/sfx/engine-worklet.js), with the
-   old looped-cycle engine kept as a fallback where AudioWorklet is missing. */
+   The engine is a V8 recorded at three steady revs (idle, mid, high),
+   crossfaded and re-pitched with the tacho, opened up by the throttle;
+   lifting off at high revs crackles and pops in the pipes. */
 
 import { clamp, lerp, smooth } from "./util.js";
+import { SAMPLES, LOOPS } from "./sfx/samples.js";
 
 const GEARS = [14, 24, 33, 41, 48, 56];      // m/s at the redline in each gear
 const SOUND = 343;
@@ -120,7 +123,7 @@ export class Audio {
     const local = async () => {
       if (this.localBank) return; this.localBank = true;
       const { BANK, render, rateOf } = await import("./sfx/recipes.js");
-      const jobs = []; for (const [name, [n]] of Object.entries(BANK)) for (let k = 0; k < n; k++) jobs.push([name, k]);
+      const jobs = []; for (const [name, [n]] of Object.entries(BANK)) if (!(name in SAMPLES) && !(name in LOOPS)) for (let k = 0; k < n; k++) jobs.push([name, k]);
       const step = () => {
         const j = jobs.shift(); if (!j) return;
         if (!(this.bank[j[0]] && this.bank[j[0]][j[1]])) take({ name: j[0], k: j[1], rate: rateOf(j[0], sr), ch: render(j[0], sr, j[1]) });
@@ -128,11 +131,28 @@ export class Audio {
       };
       step();
     };
+    // the recordings: engine first, then the loops, then everything else
+    const have = new Set([...Object.keys(SAMPLES), ...Object.keys(LOOPS)]);
+    const base = new URL("../sfx/", import.meta.url);
+    const fetchBuf = f => fetch(new URL(f, base)).then(r => { if (!r.ok) throw new Error(f); return r.arrayBuffer(); })
+      .then(a => new Promise((ok, no) => this.ctx.decodeAudioData(a, ok, no)));
+    const put = (name, k, b) => {
+      (this.bank[name] = this.bank[name] || [])[k] = b;
+      if (this.onBank[name]) { for (const fn of this.onBank[name]) fn(b); delete this.onBank[name]; }
+    };
+    const loopNames = Object.keys(LOOPS).sort((a, b) => (b.startsWith("eng") ? 1 : 0) - (a.startsWith("eng") ? 1 : 0));
+    const jobs = [
+      ...loopNames.map(n => () => fetchBuf(LOOPS[n].f).then(b => { b.loopA = LOOPS[n].a; b.loopB = LOOPS[n].b; put(n, 0, b); })),
+      ...Object.entries(SAMPLES).flatMap(([n, fs]) => fs.map((f, k) => () => fetchBuf(f).then(b => put(n, k, b))))
+    ];
+    let next = 0;
+    const run = () => { const j = jobs[next++]; if (j) j().catch(e => console.warn("sfx", e.message)).then(run); };
+    for (let k = 0; k < 6; k++) run();
     try {
       const w = this.worker = new Worker(new URL("./sfx/worker.js", import.meta.url), { type: "module" });
       w.onmessage = e => { take(e.data); if (e.data.done) w.terminate(); };
       w.onerror = () => { w.terminate(); local(); };
-      w.postMessage({ sr });
+      w.postMessage({ sr, skip: [...have] });
     } catch (e) { local(); }
   }
   pick(name) {
@@ -200,20 +220,64 @@ export class Audio {
     const c = this.ctx;
     this.engBus = c.createGain(); this.engBus.connect(this.bed);
     const send = c.createGain(); send.gain.value = 0.12; this.engBus.connect(send).connect(this.slap);
-    this.buildEngineOld();                              // runs until the model is ready
-    if (!c.audioWorklet) return;
-    c.audioWorklet.addModule(new URL("./sfx/engine-worklet.js", import.meta.url)).then(() => {
-      const n = this.engNode = new AudioWorkletNode(c, "engine", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
-      const body = this.filter("lowshelf", 150); body.gain.value = 4;
-      n.connect(body).connect(this.engBus);
-      n.port.onmessage = () => { if (Math.random() < 0.5) this.play("backfire", { vol: 0.3, bus: this.engBus, verb: 0.15 }); };
-      this.engP = k => n.parameters.get(k);
-      // retire the stand-in
-      const e = this.eng, t = c.currentTime;
-      e.out.gain.setTargetAtTime(0, t, 0.05); e.tg.gain.setTargetAtTime(0, t, 0.05);
-      setTimeout(() => { for (const s of [e.src, e.sub, e.n, e.tn]) try { s.stop(); } catch (x) {} }, 300);
-      this.eng = null;
-    }).catch(() => {});
+    this.buildEngineOld();                              // runs until the recordings are in
+    // the recorded V8: each layer is a steady-rev loop and the rev it was taken at
+    const layers = [["eng_idle", 1080], ["eng_mid", 3000], ["eng_high", 5440]];
+    let got = 0;
+    const S = { lp: this.filter("lowpass", 2000, 0.6), out: c.createGain(), layers: [] };
+    const body = this.filter("lowshelf", 140); body.gain.value = 3;
+    S.out.gain.value = 0;
+    S.lp.connect(body).connect(S.out).connect(this.engBus);
+    for (const [name, rpm] of layers) {
+      const L = { rpm, g: c.createGain(), src: null };
+      L.g.gain.value = 0; L.g.connect(S.lp);
+      S.layers.push(L);
+      const go = b => {
+        const s = c.createBufferSource(); s.buffer = b; s.loop = true; s.loopStart = b.loopA; s.loopEnd = b.loopB;
+        s.connect(L.g); s.start(0, b.loopA + Math.random() * (b.loopB - b.loopA)); L.src = s;
+        if (++got === layers.length) {
+          this.engS = S;
+          const e = this.eng, t = c.currentTime;
+          e.out.gain.setTargetAtTime(0, t, 0.05); e.tg.gain.setTargetAtTime(0, t, 0.05);
+          setTimeout(() => { for (const x of [e.src, e.sub, e.n, e.tn]) try { x.stop(); } catch (q) {} }, 300);
+          this.eng = null;
+        }
+      };
+      if (this.bank[name] && this.bank[name][0]) go(this.bank[name][0]); else (this.onBank[name] = this.onBank[name] || []).push(go);
+    }
+  }
+  /* The recorded engine, per frame: pitch every layer to the tacho, blend
+     the two nearest (equal power, on a log scale of revs), and let the
+     throttle open it up -- on the gas it's loud and bright, lifting off
+     it drops to a muffled burble. */
+  engineSamples(t, rpm, thr, boost) {
+    const S = this.engS, n = S.layers.length, lr = Math.log(rpm);
+    let w = S.layers.map(() => 0);
+    if (rpm <= S.layers[0].rpm) w[0] = 1;
+    else if (rpm >= S.layers[n - 1].rpm) w[n - 1] = 1;
+    else for (let k = 0; k < n - 1; k++) {
+      const a = S.layers[k].rpm, b = S.layers[k + 1].rpm;
+      if (rpm >= a && rpm <= b) { const u = (lr - Math.log(a)) / (Math.log(b) - Math.log(a)); w[k] = Math.cos(u * Math.PI / 2); w[k + 1] = Math.sin(u * Math.PI / 2); }
+    }
+    S.layers.forEach((L, k) => {
+      L.g.gain.setTargetAtTime(w[k], t, 0.03);
+      if (L.src) L.src.playbackRate.setTargetAtTime(clamp(rpm / L.rpm, 0.5, 2), t, 0.015);
+    });
+    S.lp.frequency.setTargetAtTime(700 + thr * 5200 + rpm * 0.35 + boost * 2000, t, 0.04);
+    S.out.gain.setTargetAtTime((0.26 + thr * 0.3) * (0.85 + 0.25 * clamp(rpm / 6000, 0, 1)), t, 0.05);
+  }
+  /* Lifting off at high revs: unburnt fuel lighting off in the hot pipes --
+     a short ragged run of small pops, once in a while a proper bang. Kept
+     down in the mix: there, not a show. */
+  overrun(rpm) {
+    if (!this.ok || rpm < 3200) return;
+    const n = 2 + Math.floor(Math.random() * (2 + (rpm - 3200) / 900));
+    let at = 0.04 + Math.random() * 0.08;
+    for (let k = 0; k < n; k++) {
+      const big = Math.random() < 0.12;
+      this.play(big ? "backfire" : "crackle", { vol: big ? 0.2 + Math.random() * 0.08 : 0.16 + Math.random() * 0.12, bus: this.engBus, cap: 6, delay: at, vary: 0.15, verb: 0.12 });
+      at += 0.045 + Math.random() * Math.random() * 0.22;
+    }
   }
   /* Fallback: one recorded-style cycle of eight firing pulses, looped and
      played faster as the revs rise. */
@@ -266,7 +330,12 @@ export class Audio {
     const c = this.ctx, L = { f: this.filter(ftype, f, 0.6), g: c.createGain(), p: this.panner(), src: null };
     L.g.gain.value = 0;
     L.f.connect(L.g).connect(L.p).connect(bus);
-    const go = b => { const s = c.createBufferSource(); s.buffer = b; s.loop = true; s.connect(L.f); s.start(0, Math.random() * b.duration); L.src = s; };
+    const go = b => {
+      const s = c.createBufferSource(); s.buffer = b; s.loop = true;
+      const a = b.loopA ?? 0, e = b.loopB ?? b.duration;
+      if (b.loopB) { s.loopStart = a; s.loopEnd = e; }
+      s.connect(L.f); s.start(0, a + Math.random() * (e - a)); L.src = s;
+    };
     if (this.bank[name] && this.bank[name][0]) go(this.bank[name][0]); else (this.onBank[name] = this.onBank[name] || []).push(go);
     return L;
   }
@@ -276,8 +345,8 @@ export class Audio {
     this.skid = this.bankLoop("skid", this.bed, "highpass", 300);
     this.rocket = this.bankLoop("rocket", this.bed, "lowpass", 800);
     this.heli = this.bankLoop("heli", this.bed, "lowpass", 4000);
-    // the gunship's four turboprops: the same blade slap sped up into a drone
-    this.props = this.bankLoop("heli", this.bed, "lowpass", 2500);
+    // the gunship's four turboprops
+    this.props = this.bankLoop("props", this.bed, "lowpass", 2500);
     const amb = this.amb = c.createGain(); amb.gain.value = 1; amb.connect(this.bed);
     this.rain = this.bankLoop("rain", amb, "lowpass", 14000);
     this.city = this.bankLoop("city", amb, "lowpass", 2000);
@@ -302,21 +371,19 @@ export class Audio {
     if (this.gear === 1) frac = v / top;
     let rpm = 1000 + clamp(frac, 0, 1.18) * 6800;
     if (car.onGround === false || car.drift > 0.5) rpm += car.throttle * 900;          // wheelspin flare
-    if (this.gear < 6 && rpm > 7500 && car.throttle > 0.1) { this.gear++; this.shiftCut = 0.12; this.blowOff(0.5); }
+    if (this.gear < 6 && rpm > 7500 && car.throttle > 0.1) { this.gear++; this.shiftCut = 0.12; if (Math.random() < 0.4) this.play("crackle", { vol: 0.22, bus: this.engBus, cap: 4, delay: 0.03, vary: 0.15 }); }
     else if (this.gear > 1 && rpm < 3600) this.gear--;
     if (v < 1) this.gear = 1;
     this.shiftCut = Math.max(0, this.shiftCut - dt);
     const thr = this.shiftCut > 0 ? 0.04 : car.throttle;
     this.rpm += (rpm - this.rpm) * Math.min(1, dt * (this.shiftCut > 0 ? 22 : 9));
     this.boostP += ((thr > 0.5 && this.rpm > 3500 ? 1 : 0) - this.boostP) * Math.min(1, dt * (thr > 0.5 ? 1.4 : 5));
-    if (this.lastThrottle > 0.5 && car.throttle < 0.2 && this.boostP > 0.5) this.blowOff(this.boostP);
+    if (this.lastThrottle > 0.5 && car.throttle < 0.2) { if (this.boostP > 0.5) this.blowOff(this.boostP); this.overrun(this.rpm); }
     this.lastThrottle = car.throttle;
-    if (this.engP) {
-      this.engP("rpm").setTargetAtTime(this.rpm, t, 0.015);
-      this.engP("load").setTargetAtTime(car.boost ? 1 : thr, t, 0.03);
-      this.engP("boost").setTargetAtTime(this.boostP, t, 0.05);
-      this.engP("vol").setTargetAtTime(0.62 + 0.5 * clamp(1 - this.rpm / 6000, 0, 1), t, 0.05);
-    } else if (this.eng) {
+    // coasting down from high revs keeps spitting now and then
+    if (car.throttle < 0.1 && this.rpm > 3600 && Math.random() < dt * 2.2) this.play("crackle", { vol: 0.12 + Math.random() * 0.1, bus: this.engBus, cap: 4, vary: 0.15 });
+    if (this.engS) this.engineSamples(t, this.rpm, car.boost ? 1 : thr, this.boostP);
+    else if (this.eng) {
       const e = this.eng, rate = this.rpm / 1200;
       e.src.playbackRate.setTargetAtTime(rate, t, 0.02);
       e.sub.playbackRate.setTargetAtTime(rate * 0.5, t, 0.02);
@@ -327,7 +394,6 @@ export class Audio {
       e.ng.gain.setTargetAtTime(thr * 0.06 + 0.01, t, 0.05);
       e.tbp.frequency.setTargetAtTime(1200 + this.boostP * 2600, t, 0.05);
       e.tg.gain.setTargetAtTime(this.boostP * 0.035, t, 0.05);
-      if (car.throttle < 0.1 && this.rpm > 3800 && Math.random() < dt * 6) this.pop();
     }
 
     // ── the car on the road ──
@@ -367,7 +433,6 @@ export class Audio {
       const s = this.spatial(gs.x, gs.z, 80, gs.y || 90);
       this.props.g.gain.setTargetAtTime(0.7 * s.gain, t, 0.2);
       this.props.f.frequency.setTargetAtTime(this.airCut(s.d) * 0.3, t, 0.2);
-      if (this.props.src) this.props.src.playbackRate.setTargetAtTime(3.6, t, 0.2);
       if (this.props.p.pan) this.props.p.pan.setTargetAtTime(s.pan, t, 0.2);
     } else this.props.g.gain.setTargetAtTime(0, t, 0.4);
     this.updateJets(world.jets || [], t);
@@ -409,7 +474,7 @@ export class Audio {
   }
 
   // ── engine accents ────────────────────────────────────────────────────────
-  blowOff(amount) { this.play("blowoff", { vol: 0.18 + 0.3 * amount, bus: this.engBus, cap: 2 }); }
+  blowOff(amount) { this.play("blowoff", { vol: 0.1 + 0.16 * amount, bus: this.engBus, cap: 1 }); }
   pop() { this.play("backfire", { vol: 0.3 + Math.random() * 0.2, bus: this.engBus, cap: 3, verb: 0.15 }); }
   crackle(amt) { this.play("spark", { vol: Math.min(0.6, amt * 6), cap: 3, vary: 0.2 }); }
   land(k) { this.play("land", { vol: 0.35 + 0.5 * k, cap: 2 }); }
@@ -437,10 +502,18 @@ export class Audio {
     if (!this.ok) return;
     this.play(big ? "gun_tank" : "gun_cannon", { x, z, ref: 60, vol: big ? 1 : 0.75, cap: 5 });
   }
-  /* A machine-gun burst: n shots, each its own crack and echo. */
+  /* A machine-gun burst, about n shots long: a recorded burst, cut off
+     after n rounds with its echo left to ring. */
   gunBurst(x, z, n = 6, rate = 0.075) {
     if (!this.ok) return;
-    for (let k = 0; k < n; k++) this.play("gun_rifle", { x, z, ref: 50, vol: 0.5, delay: k * rate * (0.9 + Math.random() * 0.2), cap: 12, vary: 0.1 });
+    const v = this.play("gun_burst", { x, z, ref: 50, vol: 0.6, cap: 4, vary: 0.06 });
+    if (v) v.g.gain.setTargetAtTime(0, v.at + n * rate, 0.06);
+  }
+  /* A building coming down: the blast, then the floors going. */
+  collapse(x, z) {
+    if (!this.ok) return;
+    this.explode(x, z, 1.4);
+    this.play("collapse", { x, z, ref: 90, vol: 1.1, cap: 2, delay: 0.15, vary: 0.05 });
   }
   /* The fighter's cannon, heard from the jet -- after its rounds land. */
   gunRun(u) { this.play("brrt", { x: u.x, z: u.z, y: u.y, ref: 140, vol: 1.2, cap: 2, vary: 0.04 }); }
@@ -473,21 +546,27 @@ export class Audio {
   chime(kind) { this.play("chime_" + (kind === "mission" || kind === "star" ? kind : "other"), { vol: 0.6, vary: 0, cap: 2 }); }
 
   // ── sirens ────────────────────────────────────────────────────────────────
-  /* A siren is a speaker driven hard by an electronic tone: odd harmonics
-     strong, a horn resonance, and the street echoing it back. */
+  /* A recorded police siren (wail, and the yelp for close in), one voice
+     per nearby car, each running at its own point in the cycle; doppler
+     bends its pitch, distance dulls it, the street echoes it back. */
   buildSiren() {
-    const c = this.ctx, o = c.createOscillator(), n = 28, re = new Float32Array(n), im = new Float32Array(n);
-    for (let k = 1; k < n; k++) im[k] = (k % 2 ? 1 : 0.22) / Math.pow(k, 1.15);
-    o.setPeriodicWave(c.createPeriodicWave(re, im));
-    const sh = this.shaper(1.3), hp = this.filter("highpass", 450), horn = this.filter("peaking", 2100, 1.1), lp = this.filter("lowpass", 6500);
-    horn.gain.value = 6;
+    const c = this.ctx;
     const air = this.filter("lowpass", 12000, 0.5), g = c.createGain(), p = this.panner();
     g.gain.value = 0;
-    o.connect(sh).connect(hp).connect(horn).connect(lp).connect(air).connect(g).connect(p).connect(this.bed);
+    air.connect(g).connect(p).connect(this.bed);
     const vs = c.createGain(); vs.gain.value = 0.5; g.connect(vs).connect(this.verbSend);
     const ss = c.createGain(); ss.gain.value = 0.6; g.connect(ss).connect(this.slap);
-    o.start();
-    return { o, g, p, air, t: Math.random() * 10 };
+    const S = { g, p, air, wail: null, yelp: null, wg: c.createGain(), yg: c.createGain() };
+    S.wg.connect(air); S.yg.connect(air); S.yg.gain.value = 0;
+    const loopIn = (name, gain, key) => {
+      const go = b => {
+        const s = c.createBufferSource(); s.buffer = b; s.loop = true; s.loopStart = b.loopA; s.loopEnd = b.loopB;
+        s.connect(gain); s.start(0, b.loopA + Math.random() * (b.loopB - b.loopA)); S[key] = s;
+      };
+      if (this.bank[name] && this.bank[name][0]) go(this.bank[name][0]); else (this.onBank[name] = this.onBank[name] || []).push(go);
+    };
+    loopIn("siren_wail", S.wg, "wail"); loopIn("siren_yelp", S.yg, "yelp");
+    return S;
   }
   /* list of { x, z, vx, vz, id, d } nearest first */
   updateSirens(list) {
@@ -495,18 +574,14 @@ export class Audio {
     this.sirens.forEach((s, k) => {
       const u = list[k];
       if (!u) { s.g.gain.setTargetAtTime(0, t, 0.3); return; }
-      s.t += 1 / 60;
       const yelp = u.d < 35 && (u.id % 3 === 0);
-      const ph = yelp ? (s.t * 3.4) % 1 : (s.t / 4.2 + u.id * 0.37) % 1;
-      // wail: a slow rise and a faster fall, like the real motor-driven kind
-      const sweep = yelp ? Math.abs(ph * 2 - 1) : (ph < 0.62 ? Math.sin(ph / 0.62 * Math.PI / 2) : Math.cos((ph - 0.62) / 0.38 * Math.PI / 2));
-      let f = 680 + sweep * 820;
+      s.wg.gain.setTargetAtTime(yelp ? 0 : 1, t, 0.05); s.yg.gain.setTargetAtTime(yelp ? 1 : 0, t, 0.05);
       const dx = u.x - L.x, dz = u.z - L.z, d = Math.hypot(dx, dz) || 1;
       const vr = ((u.vx - (L.vx || 0)) * dx + (u.vz - (L.vz || 0)) * dz) / d;
-      f *= SOUND / (SOUND + clamp(vr, -120, 120));
-      s.o.frequency.setTargetAtTime(f, t, 0.02);
+      const rate = SOUND / (SOUND + clamp(vr, -120, 120));
+      for (const src of [s.wail, s.yelp]) if (src) src.playbackRate.setTargetAtTime(rate, t, 0.05);
       const sp = this.spatial(u.x, u.z, 35);
-      s.g.gain.setTargetAtTime(sp.gain * 0.085, t, 0.1);
+      s.g.gain.setTargetAtTime(sp.gain * 0.3, t, 0.1);
       s.air.frequency.setTargetAtTime(this.airCut(d), t, 0.1);
       if (s.p.pan) s.p.pan.setTargetAtTime(sp.pan, t, 0.1);
     });
@@ -514,7 +589,7 @@ export class Audio {
   silence() {
     if (!this.ok) return;
     const t = this.ctx.currentTime;
-    if (this.engP) this.engP("vol").setTargetAtTime(0, t, 0.1);
+    if (this.engS) this.engS.out.gain.setTargetAtTime(0, t, 0.1);
     if (this.eng) this.eng.out.gain.setTargetAtTime(0, t, 0.1);
     for (const l of [this.road, this.skid, this.wind, this.rocket, this.heli, this.props, ...this.jetV]) l.g.gain.setTargetAtTime(0, t, 0.1);
     this.sirens.forEach(s => s.g.gain.setTargetAtTime(0, t, 0.2));

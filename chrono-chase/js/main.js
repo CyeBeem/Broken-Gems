@@ -366,7 +366,7 @@ function razeBuilding(b, c, shotDown) {
     fx.launchDebris(chunkGeo, chunkMat, p, (p.x - c.x) * 2.5, 6 + Math.random() * 10, (p.z - c.z) * 2.5, { x: (Math.random() - 0.5) * 6, z: (Math.random() - 0.5) * 6 });
   }
   fx.smokePuff(cx, 2, cz, 30, { s0: 4, s1: 14, life: 4, c: 0.1, a: 0.6, spread: 10, vy: 4 });
-  audio.explode(cx, cz, 1.8); audio.explode(cx + 5, cz, 1.2);
+  audio.collapse(cx, cz);
   cam.shake(1.3); G.flash = 0.25; post.U.uFlashCol.value.set(1, 0.6, 0.3);
   if (shotDown) { G.hud.callout("BUILDING COLLAPSED", "warn"); return; }
   G.hud.callout("DEMOLISHED", "good");
