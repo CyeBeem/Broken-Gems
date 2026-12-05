@@ -401,6 +401,7 @@ export class Police {
       if (dist > 360 && u.role !== "jet" && u.role !== "gunship" && !u.wreck) { this.despawn(u); continue; }
       if (u.wreck) { this.wreckStep(u, cdt); continue; }
       if (u.dash) { this.dashStep(u, cdt, p); if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u); continue; }
+      if (u.shoved) { this.pose(u, cdt, Math.hypot(u.vx, u.vz)); continue; }       // riding on the player's nose (main.js moves it)
       switch (u.role) {
         case "heli": this.heliStep(u, cdt, p); break;
         case "drone": this.droneStep(u, cdt, p); break;
@@ -1049,7 +1050,7 @@ export class Police {
       // it hit the car a beat ago: blow up, and fall clear of it rather than onto it
       D.boom = null;
       const ax = u.x - p.x, az = u.z - p.z, ad = Math.hypot(ax, az) || 1;
-      u.vx += ax / ad * 6; u.vz += az / ad * 6;
+      u.vx += ax / ad * 2.5; u.vz += az / ad * 2.5;
       u.hp = 0;
       return;
     }
@@ -1066,7 +1067,8 @@ export class Police {
     } else {
       // through: carry on, shed the speed, climb back to station (a jet just leaves)
       D.after += dt;
-      if (u.role !== "jet") { const k = Math.exp(-1.6 * dt); u.vx *= k; u.vz *= k; u.vy = damp(u.vy, 8, 2, dt); }
+      if (u.crashed) u.vy -= 14 * dt;                // bounced off the car: thrown, not flying
+      else if (u.role !== "jet") { const k = Math.exp(-1.6 * dt); u.vx *= k; u.vz *= k; u.vy = damp(u.vy, 8, 2, dt); }
       if (D.after > (u.role === "jet" ? 3 : 1.2)) {
         if (u.role === "jet") {
           // back to its passes, climbing out the way it's pointing
@@ -1160,8 +1162,11 @@ export class Police {
       u.tumble = { x: 0, z: 0 };
     }
     this.g.onTakedown && this.g.onTakedown(u);
-    // air units fall
-    if (AIR_ROLES.has(u.role)) u.vy = -2;
+    // air units fall -- one that just bounced off the car carries that bounce, tumbling
+    if (AIR_ROLES.has(u.role)) {
+      u.vy = u.crashed ? Math.min(u.vy || 0, 4) : -2;
+      if (u.crashed && !u.tumble) { u.roll = (this.r() - 0.5) * 6; u.pitchV = (this.r() - 0.5) * 4; u.tumble = { x: 0, z: 0 }; }
+    }
   }
   wreckStep(u, dt) {
     u.wreck -= dt;

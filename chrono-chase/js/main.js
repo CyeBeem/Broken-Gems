@@ -410,6 +410,7 @@ function copContacts(c) {
     if (d < 10) close++;
     // ── collision: two capsules, each as a pair of circles ──
     const vt = u.rampRun ? 1.2 : 0;                    // a car jumping to meet you gets a little benefit of the doubt
+    if (u.shoved) continue;                             // riding on your nose: the shove handles that contact (still moving = no arrest)
     if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 + vt && c.y + 1.2 + vt > (u.y || 0)) {
       const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
       let hitV = 0, touching = false;
@@ -449,7 +450,9 @@ function copContacts(c) {
           cam.shake(Math.min(0.7, hitV / 40 + 0.15));
         }
         u.hitT = G.runTime;
-        if (!u.parked) u.recoil = 1.0;
+        if (!u.parked && !u.shoved) u.recoil = 1.0;
+        // a hard hit throws you: off the ground for a moment, sliding on
+        if (hitV > 16 && !G.shove && !(c.pinT > 0)) { c.onGround = false; c.vy = Math.max(c.vy, Math.min(6.5, (hitV - 16) * 0.22 + 1.5)); }
         // ramming a car doesn't wreck it; a motorbike is another matter
         if (u.role === "moto" && hitV > 8) u.hp -= (hitV - 4) * 3;
       }
@@ -504,12 +507,7 @@ function sideHit(c, u, hitV) {
     const g = u.goal;
     u.goal = null; u.lunging = false; u.cut = null; u.mode = "chase";
     G.lastDanger = G.runTime;
-    if (g === "block") {
-      c.vx *= 0.15; c.vz *= 0.15;
-      G.hud.callout("BLOCKED", "bad");
-      cam.shake(0.6);
-      return;
-    }
+    if (g === "block") { startShove(c, u, hitV); return; }
     if (usp < 5) return;
     if (g === "pin") {
       pinHit(c, u);
@@ -536,6 +534,67 @@ function sideHit(c, u, hitV) {
     G.lastDanger = G.runTime;
   }
 }
+
+/* Running into a blocker isn't a wall: the two cars go on together. The
+   momentum is shared out by weight, then the cop rides on your nose,
+   both sets of tyres scrubbing, until you've stopped together -- or you
+   steer it off the side. A hard hit lifts you and can twist you round. */
+function startShove(c, u, hitV) {
+  // shared out from the speed you had going in (the contact impulse has
+  // already been applied this step); its tyres are sideways and skidding,
+  // so it doesn't soak up its full weight at once
+  const mp = 1.4, mu = Math.min(6, Math.max(1, u.def.mass || 1)), me = mu * 0.55;
+  const pv = G.preV || { vx: c.vx, vz: c.vz };
+  c.vx = (mp * pv.vx + me * u.vx) / (mp + me); c.vz = (mp * pv.vz + me * u.vz) / (mp + me);
+  const lx = Math.cos(c.yaw), lz = -Math.sin(c.yaw);
+  const side = clamp((u.x - c.x) * lx + (u.z - c.z) * lz, -1.8, 1.8);
+  G.shove = { u, t: 0, side, spin: (Math.random() - 0.5) * 1.4 - side * 0.35, scrape: 0, share: mu / (mp + mu), sp: Math.hypot(c.vx, c.vz) };
+  u.shoved = true; u.recoil = 0;
+  // square on, you push it straight; catch it off-centre and you swing round it
+  if (hitV > 26 && Math.random() < 0.1 + Math.abs(side) / 1.8 * 0.7) spinOut(c, (side > 0 ? -1 : 1) * (3 + Math.random() * 2.5), 0.9);
+  if (hitV > 22) { c.onGround = false; c.vy = Math.max(c.vy, Math.min(4.5, (hitV - 22) * 0.15 + 1.5)); }
+  G.hud.callout("BLOCKED", "bad");
+  cam.shake(Math.min(1, 0.4 + hitV / 60));
+}
+function shoveStep(c, ctl, dt) {
+  const S = G.shove;
+  if (!S) return;
+  const u = S.u;
+  S.t += dt;
+  let sp = Math.hypot(c.vx, c.vz);
+  if (u.gone || u.wreck || S.t > 6 || sp < 1.5 || Math.abs(S.side) > 2.9 || G.stop || G.skills.boost) { endShove(); return; }
+  // your engine is pushing two cars now: only your share of any speed it adds
+  // (and its tyres are dragged sideways, so a push alone won't keep you rolling)
+  if (sp > S.sp) { const k = (S.sp + (sp - S.sp) * (1 - S.share) * 0.45) / sp; c.vx *= k; c.vz *= k; sp *= k; }
+  // both scrubbing off speed: its tyres dragged sideways, yours pushing it
+  const ns = Math.max(0, sp - (8 + sp * 0.12) * dt);
+  S.sp = ns;
+  c.vx *= ns / sp; c.vz *= ns / sp;
+  // steering works it off your nose, slowly
+  S.side -= (ctl.steer || 0) * dt * 1.5;
+  const dx = c.vx / (ns || 1), dz = c.vz / (ns || 1), lx = dz, lz = -dx;
+  const gap = 2.3 + Math.max(0.9, u.rad || 1) + 0.3;
+  const tx = c.x + dx * gap + lx * S.side, tz = c.z + dz * gap + lz * S.side;
+  // shoved into a building: it stops dead, and so do you
+  const ur = Math.max(0.9, u.rad || 1);
+  for (const b of city.walls(tx, tz, ur * 0.8, shoveWalls)) if (b.h > (u.y || 0) + 0.5) {
+    const hv = ns;
+    c.vx *= 0.12; c.vz *= 0.12;
+    audio.crash(Math.min(1.3, hv / 20 + 0.3), tx, tz); fx.spark(c.x + dx * 2.3, 0.8, c.z + dz * 2.3, 10 + hv);
+    cam.shake(Math.min(0.9, hv / 30 + 0.2));
+    if (hv > 8) G.damage(Math.min(10, hv * 0.4), "crash");
+    endShove(); return;
+  }
+  const k = Math.min(1, dt * 12);
+  u.x += (tx - u.x) * k; u.z += (tz - u.z) * k;
+  u.vx = c.vx; u.vz = c.vz;
+  u.yaw += S.spin * dt;
+  // metal on metal, sparks off the join
+  if (Math.random() < dt * 30) fx.spark(c.x + dx * 2.3, 0.6, c.z + dz * 2.3, 2);
+  if ((S.scrape -= dt) <= 0 && ns > 6) { S.scrape = 0.32; audio.crash(0.22, c.x, c.z); }
+}
+const shoveWalls = [];
+function endShove() { const u = G.shove.u; u.shoved = false; u.recoil = 0.8; G.shove = null; }
 
 /* Dead-centre hit. You're only held there if something is behind you to be
    held against -- a wall, another cop. In the open it's a hard slam that
@@ -581,6 +640,20 @@ function airContact(c, u) {
   }
   G.damage(10, "crash");
   G.lastDanger = G.runTime;
+  // a real collision with something heavy and fast: momentum swapped along
+  // the line between them, both bounce
+  {
+    // it's hanging in the air, not planted on tyres: it gets knocked about as much as you do
+    const mp = 1.4, mu = Math.min(1.8, Math.max(0.8, (u.def.mass || 3) * 0.45));
+    let nx = c.x - u.x, ny = c.y + 0.6 - by, nz = c.z - u.z;
+    const nn = Math.hypot(nx, ny, nz) || 1; nx /= nn; ny /= nn; nz /= nn;
+    const rv = (c.vx - u.vx) * nx + (c.vy - (u.vy || 0)) * ny + (c.vz - u.vz) * nz;
+    if (rv < 0) {
+      const j = -(1 + 0.2) * rv / (1 / mp + 1 / mu);
+      c.vx += nx * j / mp; c.vy += ny * j / mp; c.vz += nz * j / mp;
+      u.vx -= nx * j / mu; u.vy = (u.vy || 0) - ny * j / mu + 3; u.vz -= nz * j / mu;
+    }
+  }
   if (D.goal === "pin") {
     // driven down onto the road and held there
     c.vy = Math.min(c.vy, -16);
@@ -588,16 +661,16 @@ function airContact(c, u) {
   } else if (D.goal === "spin") {
     const ty = (u.x - c.x) * (u.vz) - (u.z - c.z) * (u.vx);
     spinOut(c, Math.sign(ty || 1) * 6.5, 1.1);
-    c.vx += u.vx * 0.12; c.vz += u.vz * 0.12;
   } else {
-    // flew into the thing parked in the air ahead
-    c.vx *= 0.12; c.vz *= 0.12; c.vy = Math.min(c.vy, 0);
+    // flew into the thing hanging in the air ahead: thrown back off it, twisting
+    spinOut(c, (Math.random() < 0.5 ? -1 : 1) * (2 + Math.random() * 2), 0.7);
     G.hud.callout("BLOCKED", "bad");
   }
   // an aircraft that hits a car never flies away from it: the impact lands
-  // first (above), then it blows up a beat later -- not your takedown
+  // first (above), it bounces off, then blows up a beat later, still
+  // tumbling -- not your takedown
   D.boom = 0.14; u.crashed = true;
-  u.vx *= 0.3; u.vz *= 0.3;
+  u.roll = (Math.random() - 0.5) * 6; u.pitchV = (Math.random() - 0.5) * 4; u.tumble = { x: 0, z: 0 };
 }
 
 /* ── time skills ─────────────────────────────────────────────────────────── */
@@ -694,6 +767,8 @@ function step(dt) {
 
   const prevGround = c.onGround, wasRamp = !!city.rampAt(c.x, c.z), prevAir = c.air;
   const hit = stepCar(c, ctl, wdt, city);
+  G.preV = { vx: c.vx, vz: c.vz };
+  shoveStep(c, ctl, wdt);
   G.skills.record(c, wdt, { hp: G.hp, stalled: G.stalled, recovering: G.recovering });
   if (hit > 12) { G.damage((hit - 12) * 1.1, "crash"); audio.crash(Math.min(1.2, hit / 30), c.x, c.z); fx.spark(c.x, 0.8, c.z, 8 + hit * 0.5); cam.shake(Math.min(0.8, hit / 35)); }
   else if (hit > 4) { audio.crash(hit / 40, c.x, c.z); fx.spark(c.x, 0.6, c.z, 4); }
