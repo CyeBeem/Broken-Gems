@@ -40,7 +40,7 @@ export class Police {
     this.histT = 0;
     this.spawnT = 2;
     this.rbT = 30;
-    this.jetT = 12; this.gunshipT = 10;
+    this.jetT = 25; this.stationT = 6; this.gunshipT = 10;
     this.r = rng(Date.now() & 0xffffff);
     this.idSeq = 1;
   }
@@ -187,7 +187,19 @@ export class Police {
       }
     }
     // jets and the gunship work on their own clocks
-    if (stars >= UNITS.jet.unlock) { this.jetT -= dt; if (this.jetT <= 0) { this.jetT = lerp(22, 11, clamp((stars - 36) / 24, 0, 1)); this.jetRun(p); } }
+    // jets: above gold an occasional strike sortie; from the jet tier one stays up for good
+    if (stars > 20) {
+      const jets = this.units.filter(u => u.role === "jet" && !u.gone && !u.wreck && u.run);
+      this.jetT -= dt;
+      if (this.jetT <= 0) {
+        if (jets.some(u => !u.run.station) || this.jetRun(p, false)) this.jetT = lerp(80, 40, clamp((stars - 21) / 30, 0, 1)) * (0.8 + this.r() * 0.4);
+        else this.jetT = 1;                                           // model still loading
+      }
+      if (stars >= UNITS.jet.unlock && !jets.some(u => u.run.station)) {
+        this.stationT -= dt;
+        if (this.stationT <= 0 && this.jetRun(p, true)) this.stationT = 14;
+      }
+    }
     if (stars >= UNITS.gunship.unlock && !this.units.some(u => u.role === "gunship" && !u.gone)) {
       this.gunshipT -= dt;
       if (this.gunshipT <= 0 && this.need("gunship")) this.spawn("gunship", { x: p.x + 150, z: p.z, yaw: 0 });
@@ -243,16 +255,46 @@ export class Police {
   }
 
   // ── jets and artillery ────────────────────────────────────────────────────
-  jetRun(p) {
-    if (!this.need("jet")) return;
-    const sp = Math.hypot(p.vx, p.vz);
-    const dir = sp > 5 ? Math.atan2(p.vx, p.vz) : this.r() * 6.28;
-    const u = this.spawn("jet", { x: p.x - Math.sin(dir) * 700, z: p.z - Math.cos(dir) * 700, yaw: dir });
-    if (!u) return;
-    u.y = 46; u.run = { dir, dropped: 0 };
-    const v = UNITS.jet.speed;
-    u.vx = Math.sin(dir) * v; u.vz = Math.cos(dir) * v;
-    this.g.say && this.g.say("STRIKE FIGHTER INBOUND", "warn");
+  /* A strike fighter can't slow to the car's pace -- it would fall out of
+     the sky -- so it works in passes: in low down the street, strafe or
+     bomb, climb out past, and turn round out in the haze for another go.
+     A sortie makes one or two passes and goes home; from the jet tier one
+     stays on station for good. */
+  jetRun(p, station) {
+    if (!this.need("jet")) return null;
+    const u = this.spawn("jet", { x: p.x, z: p.z + 3000, yaw: 0 }, { mode: "chase" });
+    if (!u) return null;
+    u.run = { station, passes: 0, max: station ? 1e9 : (this.r() < 0.45 ? 2 : 1) };
+    this.jetPass(u, p);
+    this.g.say && this.g.say(station ? "FIGHTER ON STATION" : "STRIKE FIGHTER INBOUND", "warn");
+    return u;
+  }
+  /* Line up the next pass, out of sight: down the player's street, from
+     behind or head-on, far enough out to be lost in the haze. */
+  jetPass(u, p) {
+    const R = u.run, sp = Math.hypot(p.vx, p.vz);
+    let h = sp > 6 ? Math.atan2(p.vx, p.vz) : this.r() * 6.28;
+    h = Math.round(h / (Math.PI / 2)) * (Math.PI / 2);               // streets run on the grid
+    const head = this.r() < 0.35, dir = head ? h + Math.PI : h;
+    const fx = Math.sin(dir), fz = Math.cos(dir), pv = p.vx * fx + p.vz * fz;
+    const V = Math.max(150 + this.r() * 25, pv + 45);
+    const D = clamp((V - pv) * 6.5, 650, 1300);                       // about six seconds out
+    Object.assign(R, { dir, phase: "in", attack: this.r() < 0.55 ? "strafe" : "bomb", fired: 0, next: 0, burst: false });
+    u.x = p.x - fx * D; u.z = p.z - fz * D; u.y = Math.max(0, p.y) + 130;
+    u.yaw = dir; u.V = V; u.vy = 0; u.vx = fx * V; u.vz = fz * V; u.slide = 0;
+  }
+  /* Out in the haze and free: an air intercept can use it. */
+  freeJet() {
+    return this.units.find(u => u.role === "jet" && !u.gone && !u.wreck && !u.dash && u.run && u.run.phase === "away");
+  }
+  /* One cannon round from the jet's nose to (tx, tz): fast enough to draw
+     as a straight line, so it lands where it was aimed. */
+  round(u, tx, tz, dmg, tracer) {
+    const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
+    const x0 = u.x + fx * 5, y0 = u.y - 0.4, z0 = u.z + fz * 5;
+    const y1 = this.g.city.surfaceAt(tx, tz, 999);
+    const T = Math.hypot(tx - x0, y1 - y0, tz - z0) / 900;
+    this.shots.push({ kind: "round", x0, y0, z0, x1: tx, y1, z1: tz, px: x0, py: y0, pz: z0, t: 0, T, dmg, tracer });
   }
   /* Something lands at (x, z) after `delay` seconds; warning ring first. */
   /* Telegraph: aim line for `time` seconds, then fire(tx, tz). */
@@ -759,20 +801,64 @@ export class Police {
     this.pose(u, dt, sp);
   }
   jetStep(u, dt, p) {
-    u.x += u.vx * dt; u.z += u.vz * dt;
-    u.tilt = { x: 0, z: Math.sin(u.age * 0.8) * 0.15 };
-    // drop along the player's line once overhead
-    const along = (p.x - u.x) * Math.sin(u.run.dir) + (p.z - u.z) * Math.cos(u.run.dir);
-    if (along < 120 && u.run.dropped < 7) {
-      if (!u.run.next || u.age > u.run.next) {
-        const k = u.run.dropped++;
-        const tx = p.x + p.vx * 1.6 + Math.sin(u.run.dir) * (k - 3) * 9, tz = p.z + p.vz * 1.6 + Math.cos(u.run.dir) * (k - 3) * 9;
-        this.shell(tx, tz, 1.4 + k * 0.08, 6, 26, u);
-        u.run.next = u.age + 0.09;
-      }
+    const R = u.run;
+    if (!R) { this.despawn(u); return; }
+    if (R.phase === "away") {
+      // turning round out of sight
+      if ((R.wait -= dt) > 0) return;
+      if (R.passes >= R.max) { this.despawn(u); return; }
+      this.jetPass(u, p);
     }
-    if (u.age > 14) this.despawn(u);
-    this.pose(u, dt, 140);
+    const fx = Math.sin(R.dir), fz = Math.cos(R.dir);
+    const pv = p.vx * fx + p.vz * fz;
+    const along = (p.x - u.x) * fx + (p.z - u.z) * fz;               // the car, ahead of the nose
+    const lat = (p.x - u.x) * fz - (p.z - u.z) * fx;                 // and off to its right
+    const gy = Math.max(0, p.y);
+    let ty, V = Math.max(u.V, pv + 45);                               // never down at the car's pace
+    if (R.phase === "in") {
+      // slip sideways onto the car's lane while it's still coming, then commit
+      const want = along > 60 ? clamp(lat * 1.5, -16, 16) : 0;
+      u.slide = damp(u.slide, want, 2.5, dt);
+      ty = gy + (along > 520 ? 120 : R.attack === "strafe" ? 34 : 52);
+      if (R.attack === "strafe" && along < 300 && along > 40) {
+        // a burst that walks up the road, through the car and out the far side
+        if (!R.burst) { R.burst = true; this.g.audio && this.g.audio.gunRun && this.g.audio.gunRun(u); }
+        if (u.age >= R.next) {
+          const k = clamp((300 - along) / 260, 0, 1);
+          const t = 0.25, walk = lerp(-34, 22, k);
+          const tx = p.x + p.vx * t + fx * walk + fz * (this.r() - 0.5) * 2.6;
+          const tz = p.z + p.vz * t + fz * walk - fx * (this.r() - 0.5) * 2.6;
+          this.round(u, tx, tz, 4, R.fired % 3 === 0);
+          if (R.fired % 2 === 0) this.g.fx.muzzle(u.x + fx * 5, u.y - 0.4, u.z + fz * 5);
+          R.fired++; R.next = u.age + 0.032;
+        }
+      }
+      if (R.attack === "bomb" && along < 110 && !R.fired) {
+        // a stick of six laid down the street across where the car will be
+        R.fired = 6;
+        for (let k = 0; k < 6; k++) {
+          const d = 1.3 + k * 0.07, off = (k - 2.5) * 9;
+          this.shell(p.x + p.vx * d + fx * off, p.z + p.vz * d + fz * off, d, 6, 24, u);
+        }
+        this.g.audio && this.g.audio.whoosh && this.g.audio.whoosh(u.x, u.z);
+      }
+      if (along < -40) { R.phase = "out"; R.passes++; }
+    } else {
+      // out: burners on, climbing away past the towers
+      V = Math.max(V, u.V + 35);
+      u.slide = damp(u.slide, 0, 2, dt);
+      ty = gy + 220;
+      if (Math.hypot(u.x - p.x, u.z - p.z) > 650) { R.phase = "away"; R.wait = R.station ? 4 + this.r() * 5 : 2 + this.r() * 3; }
+    }
+    // a player who's somehow left it miles behind: start the pass again
+    if (R.phase === "in" && along > 2200) { this.jetPass(u, p); return; }
+    u.vy = clamp((ty - u.y) * 0.9, -32, 45);
+    u.vx = fx * V + fz * u.slide; u.vz = fz * V - fx * u.slide;
+    u.x += u.vx * dt; u.y += u.vy * dt; u.z += u.vz * dt;
+    u.yaw = R.dir;
+    // nose follows the climb or dive, wings bank into the sideslip
+    u.tilt = { x: -Math.atan2(u.vy, V), z: clamp(-u.slide * 0.045, -0.7, 0.7) };
+    this.pose(u, dt, V);
   }
   gunshipStep(u, dt, p) {
     u.orbit = (u.orbit || 0) + dt * 0.22;
@@ -801,7 +887,11 @@ export class Police {
   /* Whatever flies fastest out of what this wanted level has unlocked. */
   fastestAir(stars) {
     let best = null;
-    for (const t of AIR_TYPES) if (UNITS[t].unlock <= stars && this.need(t) && (!best || UNITS[t].speed > UNITS[best].speed)) best = t;
+    for (const t of AIR_TYPES) {
+      // a jet only if one is already up and out of sight -- never conjured from nothing
+      if (t === "jet" ? !this.freeJet() : UNITS[t].unlock > stars || !this.need(t)) continue;
+      if (!best || UNITS[t].speed > UNITS[best].speed) best = t;
+    }
     return best;
   }
   /* Once per jump: if the police were about to intercept on the ground, or
@@ -839,7 +929,13 @@ export class Police {
     dx += hz * lat; dz -= hx * lat;
     const dl = Math.hypot(dx, dy, dz); dx /= dl; dy /= dl; dz /= dl;
     const x = M.x + dx * run, z = M.z + dz * run;
-    const u = this.spawn(type, { x, z, yaw: Math.atan2(-dx, -dz) }, { mode: "intercept" });
+    let u;
+    if (type === "jet") {
+      // the one already up swings in out of the haze
+      u = this.freeJet();
+      if (!u) return false;
+      u.x = x; u.z = z; u.yaw = Math.atan2(-dx, -dz); u.mode = "intercept";
+    } else u = this.spawn(type, { x, z, yaw: Math.atan2(-dx, -dz) }, { mode: "intercept" });
     if (!u) return false;
     u.y = M.y + dy * run - (u.hgt || 1.6) * 0.5;
     u.vx = -dx * V; u.vz = -dz * V; u.vy = -dy * V;
@@ -873,7 +969,12 @@ export class Police {
       D.after += dt;
       if (u.role !== "jet") { const k = Math.exp(-1.6 * dt); u.vx *= k; u.vz *= k; u.vy = damp(u.vy, 8, 2, dt); }
       if (D.after > (u.role === "jet" ? 3 : 1.2)) {
-        if (u.role === "jet") { this.despawn(u); return; }
+        if (u.role === "jet") {
+          // back to its passes, climbing out the way it's pointing
+          if (!u.run) { this.despawn(u); return; }
+          u.dash = null; u.run.dir = Math.atan2(u.vx, u.vz); u.run.phase = "out"; u.slide = 0;
+          return;
+        }
         u.dash = null; u.vy = 0;
       }
     }
@@ -1038,6 +1139,19 @@ export class Police {
         fx.explosion(s.x, sy, s.z, s.radius / 6);
         this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 6);
         this.blast(s.x, s.z, s.radius, s.damage, p, sy);
+        return false;
+      }
+      if (s.kind === "round") {
+        s.t += cdt;
+        const k = Math.min(1, s.t / s.T);
+        const x = lerp(s.x0, s.x1, k), y = lerp(s.y0, s.y1, k), z = lerp(s.z0, s.z1, k);
+        if (s.tracer) fx.tracer({ x: s.px, y: s.py, z: s.pz }, { x, y, z }, [1, 0.55, 0.22]);
+        s.px = x; s.py = y; s.pz = z;
+        if (k < 1) return true;
+        fx.spark(x, y + 0.05, z, 3);
+        fx.smokePuff(x, y + 0.2, z, 1, { s0: 0.35, s1: 2.4, life: 0.9, c: 0.32, a: 0.4, spread: 0.3, vy: 3.5 });
+        const dx = x - p.x, dz = z - p.z;
+        if (dx * dx + dz * dz < 5.3 && Math.abs(p.y - y) < 2.5) { this.g.damage(s.dmg, "bullet"); fx.spark(p.x, p.y + 0.9, p.z, 5); }
         return false;
       }
       if (s.kind === "cannon") {
