@@ -102,23 +102,28 @@ export class Geo {
   }
 }
 
-/* Box with rounded edges. r = edge radius, seg = steps around each edge. */
+/* Box with rounded edges. r = edge radius, seg = steps around each edge.
+   A rounded cube: each face carries its flat part plus half of every
+   rounding next to it (out to 45 deg), so the six faces meet without
+   overlapping and every quad winds outward by construction. */
 export function roundBox(w, h, d, r = 0, seg = 2) {
   const g = new Geo();
   const H = [w / 2, h / 2, d / 2];
   r = Math.min(r, H[0], H[1], H[2]);
   if (r <= 1e-4) return box(w, h, d);
   const inner = H.map(v => v - r);
+  // plane coordinates from -H to H; inside the rounding they are spaced so
+  // the projected points step evenly in angle
   const coords = ax => {
     const c = [];
-    for (let k = 0; k <= seg; k++) c.push(-H[ax] + r * (1 - Math.cos((Math.PI / 2) * (1 - k / seg))));
-    for (let k = 0; k <= seg; k++) c.push(inner[ax] + r * Math.sin((Math.PI / 2) * (k / seg)));
+    for (let k = 0; k <= seg; k++) c.push(-(inner[ax] + r * Math.tan((Math.PI / 4) * (1 - k / seg))));
+    for (let k = inner[ax] > 1e-6 ? 0 : 1; k <= seg; k++) c.push(inner[ax] + r * Math.tan((Math.PI / 4) * (k / seg)));
     return c;
   };
-  const faces = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
-  for (const [ax, u, v] of faces) {
+  for (const ax of [0, 1, 2]) {
+    const u = (ax + 1) % 3, v = (ax + 2) % 3, cu = coords(u), cv = coords(v);
     for (const sgn of [1, -1]) {
-      const cu = coords(u), cv = coords(v), base = g.vcount;
+      const base = g.vcount;
       for (let a = 0; a < cu.length; a++) for (let b = 0; b < cv.length; b++) {
         const p = [0, 0, 0];
         p[ax] = sgn * H[ax]; p[u] = cu[a]; p[v] = cv[b];
@@ -128,16 +133,15 @@ export function roundBox(w, h, d, r = 0, seg = 2) {
         o = o.map(x => x / l);
         g.v(q[0] + o[0] * r, q[1] + o[1] * r, q[2] + o[2] * r, o[0], o[1], o[2]);
       }
+      // u x v = the face axis, so this order faces +ax; mirror it for -ax
       const n = cv.length;
       for (let a = 0; a < cu.length - 1; a++) for (let b = 0; b < n - 1; b++) {
         const i0 = base + a * n + b, i1 = i0 + n, i2 = i1 + 1, i3 = i0 + 1;
-        // winding so the face points along +sgn on its axis
-        const flip = (sgn > 0) !== ((ax === 0) || (ax === 1) || (ax === 2));
-        if ((sgn > 0) ^ flip) g.quad(i0, i1, i2, i3); else g.quad(i0, i3, i2, i1);
+        if (sgn > 0) g.quad(i0, i1, i2, i3); else g.quad(i0, i3, i2, i1);
       }
     }
   }
-  return fixWinding(g);
+  return g;
 }
 
 /* Plain box with flat faces. */
@@ -238,38 +242,58 @@ export function torus(R, r, segR = 24, segr = 8, arc = Math.PI * 2, start = 0) {
    listed anticlockwise seen from +Z. Ends are capped flat. */
 export function loft(sections, opts = {}) {
   const g = new Geo(), n = sections[0].pts.length;
-  for (const sec of sections) for (const [x, y] of sec.pts) g.v(x, y, sec.z, 0, 0, 0);
+  // every ring must have the same number of points, or the quads join the wrong vertices
+  for (const sec of sections) if (sec.pts.length !== n) throw new Error(`loft: ring at z=${sec.z} has ${sec.pts.length} points, expected ${n}`);
+  // A ring corner sharper than opts.crease (radians, default ~55 deg) on any
+  // section stays a hard edge: its vertex is split so the smoothing does not
+  // smear one face into the next (a glass side shading grey from the sill).
+  const crease = opts.crease ?? 0.95, sharp = new Array(n).fill(false);
+  for (const sec of sections) for (let k = 0; k < n; k++) {
+    const P = sec.pts, p = P[k];
+    let i = 1; while (i < n && Math.hypot(P[(k - i + n) % n][0] - p[0], P[(k - i + n) % n][1] - p[1]) < 1e-6) i++;
+    let j = 1; while (j < n && Math.hypot(P[(k + j) % n][0] - p[0], P[(k + j) % n][1] - p[1]) < 1e-6) j++;
+    const q = P[(k - i + n) % n], r = P[(k + j) % n];
+    const ax = p[0] - q[0], ay = p[1] - q[1], bx = r[0] - p[0], by = r[1] - p[1], l = Math.hypot(ax, ay) * Math.hypot(bx, by);
+    if (l > 1e-12 && Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / l))) > crease) sharp[k] = true;
+  }
+  const inC = [], outC = [];
+  let m = 0;
+  for (let k = 0; k < n; k++) { inC.push(m++); outC.push(sharp[k] ? m++ : inC[k]); }
+  for (const sec of sections) for (let k = 0; k < n; k++) { const [x, y] = sec.pts[k]; g.v(x, y, sec.z, 0, 0, 0); if (sharp[k]) g.v(x, y, sec.z, 0, 0, 0); }
   for (let s = 0; s < sections.length - 1; s++) for (let k = 0; k < n; k++) {
-    const a = s * n + k, b = s * n + (k + 1) % n, c = b + n, d = a + n;
+    const a = s * m + outC[k], b = s * m + inC[(k + 1) % n], c = b + m, d = a + m;
     g.quad(a, b, c, d);
   }
   g.smooth();
+  // The quads all wind the same way, so the side faces either all point out
+  // or all point in: decide once, for the whole surface, by a vote of every
+  // vertex against its ring's centre. Deciding per vertex (as this used to)
+  // flips single triangles wherever a ring is not convex around its centre,
+  // and they show as a row of teeth.
+  const cz = sections.map(sec => centroid(sec.pts));
+  let vote = 0;
+  for (let k = 0; k < g.vcount; k++) { const c = cz[Math.floor(k / m)]; vote += (g.p[k * 3] - c[0]) * g.n[k * 3] + (g.p[k * 3 + 1] - c[1]) * g.n[k * 3 + 1]; }
+  if (vote < 0) {
+    for (let k = 0; k < g.n.length; k++) g.n[k] = -g.n[k];
+    for (let k = 0; k < g.i.length; k += 3) { const t = g.i[k + 1]; g.i[k + 1] = g.i[k + 2]; g.i[k + 2] = t; }
+  }
   // keep sharp creases where a section is repeated (z equal) by design
   for (const [si, nz] of [[0, -1], [sections.length - 1, 1]]) {
     if ((si === 0 && opts.capStart === false) || (si > 0 && opts.capEnd === false)) continue;
     const sec = sections[si], c = g.v(...centroid(sec.pts), sec.z, 0, 0, nz);
     const base = g.vcount;
     for (const [x, y] of sec.pts) g.v(x, y, sec.z, 0, 0, nz);
-    for (let k = 0; k < n; k++) g.tri(c, base + k, base + (k + 1) % n);
-  }
-  return fixWinding(outward(g, sections));
-}
-function centroid(pts) { let x = 0, y = 0; for (const p of pts) { x += p[0]; y += p[1]; } return [x / pts.length, y / pts.length]; }
-/* Lofts are convex-ish around the Z axis, so push normals to point away from
-   the section centre if smoothing left any facing inward. */
-function outward(g, sections) {
-  const cz = sections.map(s => [s.z, centroid(s.pts)]);
-  for (let k = 0; k < g.p.length; k += 3) {
-    if (Math.abs(g.n[k + 2]) > 0.99) continue;
-    const z = g.p[k + 2];
-    let best = cz[0];
-    for (const c of cz) if (Math.abs(c[0] - z) < Math.abs(best[0] - z)) best = c;
-    const dx = g.p[k] - best[1][0], dy = g.p[k + 1] - best[1][1];
-    if (dx * g.n[k] + dy * g.n[k + 1] < 0) { g.n[k] *= -1; g.n[k + 1] *= -1; g.n[k + 2] *= -1; }
+    // a cap faces along z: wind each fan triangle to match (the sides are
+    // already right, and must not be re-judged by their smoothed normals)
+    for (let k = 0; k < n; k++) {
+      const p = sec.pts[k], q = sec.pts[(k + 1) % n], [cx, cy] = centroid(sec.pts);
+      const fz = (p[0] - cx) * (q[1] - cy) - (p[1] - cy) * (q[0] - cx);
+      if (fz * nz >= 0) g.tri(c, base + k, base + (k + 1) % n); else g.tri(c, base + (k + 1) % n, base + k);
+    }
   }
   return g;
 }
-
+function centroid(pts) { let x = 0, y = 0; for (const p of pts) { x += p[0]; y += p[1]; } return [x / pts.length, y / pts.length]; }
 /* Rounded rectangle ring, for car cross-sections. */
 export function rrect(w, yBottom, yTop, rb, rt, seg = 3, inset = 0) {
   const pts = [], hw = w / 2;
@@ -353,6 +377,11 @@ export class Node {
   put(matName, geo, xf) {
     if (!this.parts.has(matName)) this.parts.set(matName, new Geo());
     this.parts.get(matName).add(geo, xf);
+    // tools/audit-models.mjs keeps every part apart, with the line that made it
+    if (globalThis.__AUDIT) {
+      const where = new Error().stack.split("\n").filter(l => /tools[\\/]models[\\/]/.test(l)).map(l => (l.match(/models[\\/]([\w.]+:\d+)/) || [])[1]).filter(Boolean);
+      (this.audit || (this.audit = [])).push({ mat: matName, g: new Geo().add(geo, xf), where });
+    }
     return this;
   }
   child(name, t = [0, 0, 0]) { const c = new Node(name, t); this.children.push(c); return c; }

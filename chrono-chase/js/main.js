@@ -126,7 +126,7 @@ G.knock = (dx, dz, f) => {
 };
 G.smashProp = (p, vx, vy, vz) => smash(p, vx, vy, vz, false);
 G.onTakedown = u => {
-  if (G.mode !== "play") return;
+  if (G.mode !== "play" || u.crashed) return;
   addScore(SCORE.takedown * Math.max(1, Math.sqrt(u.def.mass || 1)));
   addHeat(12 + G.stars * 1.5);
   G.missions.bump("takedown");
@@ -518,8 +518,8 @@ function airContact(c, u) {
   audio.crash(1.2, mx, mz);
   cam.shake(0.8);
   if (G.skills.boost) {
-    // Surging through it: it comes off worse, you still spin
-    u.hp = 0;
+    // Surging through it: it comes off worse (your takedown), you still spin
+    D.boom = 0.1;
     spinOut(c, (Math.random() < 0.5 ? -1 : 1) * 5, 0.9);
     G.damage(10, "crash");
     return;
@@ -539,7 +539,9 @@ function airContact(c, u) {
     c.vx *= 0.12; c.vz *= 0.12; c.vy = Math.min(c.vy, 0);
     G.hud.callout("BLOCKED", "bad");
   }
-  u.hp -= u.role === "drone" ? 99 : 25;
+  // an aircraft that hits a car never flies away from it: the impact lands
+  // first (above), then it blows up a beat later -- not your takedown
+  D.boom = 0.14; u.crashed = true;
   u.vx *= 0.3; u.vz *= 0.3;
 }
 

@@ -235,7 +235,7 @@ function swat() {
     { z: f - 1.18, pts: rrect(W - 0.02, 1.02, 2.44, 0.06, 0.14, 3) },
     { z: f - 0.76, pts: rrect(W * 0.98, 1.02, 1.6, 0.06, 0.08, 3) },
     { z: f - 0.08, pts: rrect(W * 0.96, 1.02, 1.48, 0.06, 0.08, 3) },
-    { z: f + 0.08, pts: rrect(W * 0.9, 1.06, 1.38, 0.05, 0.06, 2) }
+    { z: f + 0.08, pts: rrect(W * 0.9, 1.06, 1.38, 0.05, 0.06, 3) }
   ]));
   rakedGlass(b, W * 0.84, 2.38, f - 1.14, 1.66, f - 0.8);
   b.put("paint_black", roundBox(W * 0.92, 0.56, 0.5, 0.06, 2), X().t(0, 0.82, f - 0.12));   // grille block, ahead of the wheels
@@ -642,7 +642,7 @@ function mlrs() {
     { z: f - 1.95, pts: rrect(W, 1.0, 2.5, 0.06, 0.14, 3) },
     { z: f - 0.55, pts: rrect(W, 1.0, 2.5, 0.06, 0.14, 3) },
     { z: f - 0.25, pts: rrect(W * 0.98, 1.0, 1.7, 0.06, 0.1, 3) },
-    { z: f + 0.05, pts: rrect(W * 0.94, 1.0, 1.55, 0.05, 0.08, 2) }
+    { z: f + 0.05, pts: rrect(W * 0.94, 1.0, 1.55, 0.05, 0.08, 3) }
   ]));
   rakedGlass(b, W * 0.8, 2.42, f - 0.53, 1.8, f - 0.31);
   b.put(P, roundBox(W, 1.5, 0.1, 0.05, 1), X().t(0, 1.75, f - 1.98));
@@ -734,7 +734,7 @@ function jet() {
   const root = new Node("jet"), b = root.child("body");
   const P = "paint_gray";
   b.put(P, loft([
-    { z: 8.0, pts: rrect(0.05, 1.18, 1.22, 0.02, 0.02, 2) },
+    { z: 8.0, pts: rrect(0.05, 1.18, 1.22, 0.02, 0.02, 3) },
     { z: 6.5, pts: rrect(0.9, 0.9, 1.75, 0.3, 0.35, 3) },
     { z: 4.5, pts: rrect(1.5, 0.75, 2.1, 0.4, 0.5, 3) },
     { z: 1.0, pts: rrect(2.6, 0.7, 2.05, 0.4, 0.4, 3) },
@@ -759,11 +759,11 @@ function gunship() {
   const root = new Node("gunship"), b = root.child("body");
   const P = "paint_charcoal";
   b.put(P, loft([
-    { z: 12, pts: rrect(0.6, 2.0, 3.0, 0.25, 0.25, 3) },
+    { z: 12, pts: rrect(0.6, 2.0, 3.0, 0.25, 0.25, 4) },
     { z: 10, pts: rrect(3.2, 0.8, 4.1, 1.2, 1.4, 4) },
     { z: 2, pts: rrect(3.8, 0.6, 4.4, 1.4, 1.6, 4) },
     { z: -6, pts: rrect(3.6, 0.9, 4.3, 1.4, 1.5, 4) },
-    { z: -11, pts: rrect(1.2, 2.6, 4.1, 0.5, 0.5, 3) }
+    { z: -11, pts: rrect(1.2, 2.6, 4.1, 0.5, 0.5, 4) }
   ].reverse()));
   b.put("glass", greenhouse([[11.6, 1.4, 1.1, 3.3, 3.35], [10.6, 2.6, 1.8, 3.3, 4.05]], 0.3));
   b.put(P, box(36, 0.35, 3.4), X().t(0, 4.3, 2.0));
@@ -831,7 +831,7 @@ function hovertank() {
 function chrono() {
   const W = 2.1;
   const { root, b } = hoverBody("chrono", { L: 5.2, W, H: 1.2, paint: "paint_black", seam: "emit_magenta", sections: [
-    { z: 2.6, pts: rrect(0.5, 0.45, 0.6, 0.05, 0.05, 2) },
+    { z: 2.6, pts: rrect(0.5, 0.45, 0.6, 0.05, 0.05, 3) },
     { z: 2.0, pts: rrect(1.8, 0.35, 0.75, 0.12, 0.15, 3) },
     { z: 0.4, pts: rrect(2.1, 0.3, 0.95, 0.15, 0.25, 3) },
     { z: -1.8, pts: rrect(2.05, 0.32, 0.92, 0.15, 0.22, 3) },

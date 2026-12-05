@@ -850,6 +850,14 @@ export class Police {
   dashStep(u, dt, p) {
     const D = u.dash;
     D.t -= dt;
+    if (D.boom != null && (D.boom -= dt) <= 0) {
+      // it hit the car a beat ago: blow up, and fall clear of it rather than onto it
+      D.boom = null;
+      const ax = u.x - p.x, az = u.z - p.z, ad = Math.hypot(ax, az) || 1;
+      u.vx += ax / ad * 6; u.vz += az / ad * 6;
+      u.hp = 0;
+      return;
+    }
     const body = (u.hgt || 1.6) * 0.5;
     if (D.t > -0.05 && !D.hit) {
       // home on where the car will be when the clock runs out
