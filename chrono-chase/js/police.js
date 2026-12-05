@@ -540,6 +540,25 @@ export class Police {
     return this.perceived(u.def.react) || { x: p.x, z: p.z };
   }
 
+  /* The street point nearest an off-road spot that can see into it
+     (cached: every unit asks about the same spot). */
+  entryTo(T) {
+    const city = this.g.city, key = Math.round(T.x / 3) + "," + Math.round(T.z / 3);
+    if (this.entryKey === key) return this.entryVal;
+    let best = null, bd = 1e9;
+    const lx = city.roadLine(T.x), lz = city.roadLine(T.z);
+    const cands = [
+      { x: lx, z: T.z }, { x: lx + (T.x > lx ? P : -P), z: T.z },
+      { x: T.x, z: lz }, { x: T.x, z: lz + (T.z > lz ? P : -P) }
+    ];
+    for (const c of cands) {
+      const d = Math.hypot(c.x - T.x, c.z - T.z) + (this.losClear(c.x, c.z, T.x, T.z) ? 0 : 500);
+      if (d < bd) { bd = d; best = c; }
+    }
+    this.entryKey = key; this.entryVal = best;
+    return best;
+  }
+
   groundStep(u, dt, p, city) {
     if (u.parked) { this.parkedStep(u, dt, p); return; }
     const def = u.def;
@@ -564,13 +583,24 @@ export class Police {
       T = { x: u.x + (u.x - p.x) / d * 20, z: u.z + (u.z - p.z) / d * 20, recoil: true };
     }
     if (!T) T = this.target(u, p);
+    // The player off the road -- tucked in an alley, a plaza, a gap between
+    // buildings: drive to the street opening that looks in on them, then
+    // straight in. (Routing junction to junction at them never gets there.)
+    let RT = T, offRoad = !T.ramp && !T.recoil && !city.isRoad(T.x, T.z);
+    if (offRoad) {
+      const dDirect = Math.hypot(T.x - u.x, T.z - u.z);
+      if (dDirect < 70 && this.losClear(u.x, u.z, T.x, T.z)) offRoad = false;
+      else RT = this.entryTo(T) || T;
+    }
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
     let aimX, aimZ;
-    const sameZ = city.onRoadZ(u.x) && city.onRoadZ(T.x) && Math.abs(city.roadLine(u.x) - city.roadLine(T.x)) < 1;
-    const sameX = city.onRoadX(u.z) && city.onRoadX(T.z) && Math.abs(city.roadLine(u.z) - city.roadLine(T.z)) < 1;
-    const dT = Math.hypot(T.x - u.x, T.z - u.z);
+    const sameZ = city.onRoadZ(u.x) && city.onRoadZ(RT.x) && Math.abs(city.roadLine(u.x) - city.roadLine(RT.x)) < 1;
+    const sameX = city.onRoadX(u.z) && city.onRoadX(RT.z) && Math.abs(city.roadLine(u.z) - city.roadLine(RT.z)) < 1;
+    const dT = Math.hypot(RT.x - u.x, RT.z - u.z);
     let turnAhead = false, wpDist = 99;
-    if ((dT < 24 || u.hover && dT < 60) && this.losClear(u.x, u.z, T.x, T.z) || sameZ || sameX) { aimX = T.x; aimZ = T.z; u.wp = null; }
+    const inView = !city.isRoad(T.x, T.z) && !offRoad;          // off-road target, in sight and in reach: go straight at it
+    if (inView) { aimX = T.x; aimZ = T.z; u.wp = null; }
+    else if ((dT < 24 || u.hover && dT < 60) && this.losClear(u.x, u.z, RT.x, RT.z) || sameZ || sameX) { aimX = RT.x; aimZ = RT.z; u.wp = null; }
     else {
       // plan: next junction, then which way out of it
       const inX = city.onRoadX(u.z), inZ = city.onRoadZ(u.x);
@@ -578,18 +608,18 @@ export class Police {
         const ix = city.roadLine(u.x), iz = city.roadLine(u.z);
         if (inX && inZ) {
           // at a junction: leave along the axis that closes the bigger gap
-          const ex = T.x - ix, ez = T.z - iz;
+          const ex = RT.x - ix, ez = RT.z - iz;
           const curAlongZ = Math.abs(fz) > Math.abs(fx);
           let goZ = Math.abs(ez) > Math.abs(ex);
           if (Math.abs(Math.abs(ez) - Math.abs(ex)) < 25) goZ = curAlongZ;   // hysteresis
           u.wp = goZ ? { x: ix, z: iz + Math.sign(ez || fz) * P } : { x: ix + Math.sign(ex || fx) * P, z: iz };
         } else if (inZ) {
-          const behind = (T.z - u.z) * fz < 0 && Math.abs(T.z - u.z) > 45;
+          const behind = (RT.z - u.z) * fz < 0 && Math.abs(RT.z - u.z) > 45;
           const dirZ = behind ? -Math.sign(fz || 1) : Math.sign(fz || 1);
           u.wp = { x: city.roadLine(u.x), z: (Math.floor(u.z / P) + (dirZ > 0 ? 1 : 0)) * P };
           if ((u.wp.z - u.z) * dirZ < 2) u.wp.z += dirZ * P;
         } else if (inX) {
-          const behind = (T.x - u.x) * fx < 0 && Math.abs(T.x - u.x) > 45;
+          const behind = (RT.x - u.x) * fx < 0 && Math.abs(RT.x - u.x) > 45;
           const dirX = behind ? -Math.sign(fx || 1) : Math.sign(fx || 1);
           u.wp = { x: (Math.floor(u.x / P) + (dirX > 0 ? 1 : 0)) * P, z: city.roadLine(u.z) };
           if ((u.wp.x - u.x) * dirX < 2) u.wp.x += dirX * P;
@@ -602,7 +632,7 @@ export class Police {
       aimX = u.wp.x; aimZ = u.wp.z;
       wpDist = Math.hypot(aimX - u.x, aimZ - u.z);
       // will we have to turn there?
-      const ex = T.x - aimX, ez = T.z - aimZ;
+      const ex = RT.x - aimX, ez = RT.z - aimZ;
       const outZ = Math.abs(ez) > Math.abs(ex);
       const nowZ = Math.abs(fz) > Math.abs(fx);
       turnAhead = outZ !== nowZ;
@@ -631,7 +661,7 @@ export class Police {
     const psp = Math.hypot(p.vx, p.vz);
     // brake in time to arrive at the player's speed rather than plough through
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
-    if (T.box) targetV = Math.min(top, Math.max(1.5, dT * 2.2), arrive);   // ease in and lean on the car, gently
+    if (T.box) targetV = Math.min(top, Math.max(1.5, dT * 2.2), psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 3)) + 1.2);   // ease in all the way to the car and lean on it, gently
     else if (T.cut) targetV = dT < 10 ? 0 : Math.min(top, Math.sqrt(2 * 18 * Math.max(0, dT - 4)) + 2);
     else if (T.lunge) targetV = Math.max(top, 58) * 1.3;
     else if (T.block) targetV = Math.min(Math.max(top, 58) * 1.3, Math.sqrt(2 * 40 * Math.max(0, dT - 1.5)));
