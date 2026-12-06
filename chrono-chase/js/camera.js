@@ -35,11 +35,14 @@ export class ChaseCam {
     const speed = Math.hypot(s.vx, s.vz);
     const velYaw = Math.atan2(s.vx, s.vz);
     const fwdSpeed = s.vx * Math.sin(s.yaw) + s.vz * Math.cos(s.yaw);
-    // follow travel direction when moving forward, the nose otherwise
-    let target = speed > 6 && fwdSpeed > 0 ? velYaw : s.yaw;
-    if (fwdSpeed < -2) target = wrapAngle(s.yaw);                 // reversing: stay behind the car
-    target = wrapAngle(target + s.drift * 0.0);
-    this.yaw = this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-(3.2 + speed * 0.04) * dt));
+    // follow the direction of travel when rolling forward, the nose
+    // otherwise -- blended, never switched, so the view can't flip from one
+    // to the other (a slide, a spin, a bounce off a wall)
+    const w = smooth(3, 10, speed) * clamp(fwdSpeed / Math.max(speed, 1e-3) * 2, 0, 1);
+    const target = wrapAngle(s.yaw + wrapAngle(velYaw - s.yaw) * w);
+    // and it swings round at a steady rate at most: never a whip
+    const turn = wrapAngle(target - this.yaw) * (1 - Math.exp(-(3.2 + speed * 0.04) * dt));
+    this.yaw = wrapAngle(this.yaw + clamp(turn, -2.8 * dt, 2.8 * dt));
 
     const boost = ctx.boost ? 1 : 0;
     const dist = 6.6 + speed * (ctx.air ? 0.012 : 0.035) - boost * 1.6 + (s.onGround ? 0 : 1.2) + (ctx.dist || 0);
@@ -66,19 +69,6 @@ export class ChaseCam {
       const nh = len * Math.cos(a);
       ox *= nh / hd; oz *= nh / hd; oy = len * Math.sin(a);
     }
-    // aircraft up among the towers: rather than diving in close (inside the
-    // cabin), the camera climbs until it sees over whatever is behind
-    if (ctx.city && ctx.air) {
-      const raise = r => { const hd = Math.hypot(ox, oz) || 1e-3, len = Math.hypot(hd, oy), a = Math.min(1.45, Math.atan2(oy, hd) + r); return [ox * len * Math.cos(a) / hd, len * Math.sin(a), oz * len * Math.cos(a) / hd]; };
-      let need = 0;
-      for (const r of [0, 0.3, 0.6, 0.9, 1.2, 1.5]) {
-        const [a, b, c] = raise(r);
-        need = r;
-        if (this.clearTo(ctx.city, s.x, s.y + 1.2, s.z, s.x + a, this.cy + b, s.z + c, 0.6, 1) >= 1) break;
-      }
-      this.rise = damp(this.rise || 0, need, need > (this.rise || 0) ? 7 : 1.5, dt);
-      if (this.rise > 0.01) [ox, oy, oz] = raise(this.rise);
-    }
     const want = new THREE.Vector3(s.x + ox, this.cy + oy, s.z + oz);
     // a touch of lag under hard acceleration sells the speed
     const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);
@@ -86,24 +76,23 @@ export class ChaseCam {
     this.accLag = damp(this.accLag || 0, clamp(acc * 0.06, -1.2, 1.5), 3, dt);
     want.x -= Math.sin(vyaw) * this.accLag; want.z -= Math.cos(vyaw) * this.accLag;
 
-    // keep a clear line to the car: if a building is in the way (or the
-    // camera would be inside one), come in in front of it at once, and ease
-    // back out once the view is clear again
+    // keep a clear line to the car: if a building is in the way, slide in
+    // along the same line (the angle never changes) and ease back out once
+    // the view is clear again. Aircraft don't come in past their own tail.
     if (ctx.city) {
       const fx0 = s.x, fy0 = s.y + 1.2, fz0 = s.z;
       const dx = want.x - fx0, dy = want.y - fy0, dz = want.z - fz0, L = Math.hypot(dx, dy, dz);
-      // in: fast but continuous (an instant snap made the view jump about
-      // when the line just grazed a corner); out: only as far as the line is
-      // clear by a wider margin, so it doesn't flick in and out at an edge
+      // in: quick but smooth; out: only as far as the line is clear by a
+      // wider margin, so it doesn't flick in and out at an edge
       const clear = this.clearTo(ctx.city, fx0, fy0, fz0, want.x, want.y, want.z);
       const occ = this.occ ?? 1;
-      if (clear < occ) this.occ = clear < occ - 0.5 && clear < 0.25 ? damp(occ, clear, 40, dt) : damp(occ, clear, 16, dt);
+      if (clear < occ) this.occ = damp(occ, clear, 11, dt);
       else if (occ < 1) {
         const wide = this.clearTo(ctx.city, fx0, fy0, fz0, want.x, want.y, want.z, 1.3);
         this.occ = Math.max(occ, Math.min(damp(occ, 1, 2.2, dt), Math.max(wide, clear * 0.85)));
       }
       if (this.occ < 1) {
-        const k = Math.max(this.occ, Math.min(1, 1.6 / (L || 1)));
+        const k = Math.max(this.occ, Math.min(1, (ctx.air ? Math.max(1.6, L * 0.55) : 1.6) / (L || 1)));
         want.set(fx0 + dx * k, fy0 + dy * k, fz0 + dz * k);
       }
     }
@@ -113,7 +102,7 @@ export class ChaseCam {
       const d = Math.hypot(want.x - o.x, want.z - o.z), r = o.r + 1.2;
       if (d < r) lift = Math.max(lift, (o.h + 1.6) * (1 - d / r * 0.5));
     }
-    this.lift = damp(this.lift || 0, lift, lift > (this.lift || 0) ? 10 : 2, dt);
+    this.lift = damp(this.lift || 0, lift, lift > (this.lift || 0) ? 4 : 1.5, dt);
     want.y = Math.max(want.y, s.y + this.lift);
     this.lag.multiplyScalar(Math.exp(-9 * (ctx.realDt || dt)));
     this.pos.copy(want).add(this.lag);
