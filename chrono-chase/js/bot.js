@@ -258,7 +258,9 @@ export class Bot {
     const ctl = this.think(dt, city, cops);
     const hit = stepCar(this.car, ctl, dt, city);
     if (hit > 12) this.damage((hit - 12) * 1.1);
-    if (this.stalled > 0) { this.stalled -= dt; if (this.stalled <= 0) this.hp = 40; }
+    // stalled, then back on half a hull that repairs over a dozen seconds
+    if (this.stalled > 0) { this.stalled -= dt; if (this.stalled <= 0) { this.hp = CAR.hp * 0.5; this.recovering = true; } }
+    else if (this.recovering) { this.hp = Math.min(CAR.hp, this.hp + 4 * dt); if (this.hp >= CAR.hp) this.recovering = false; }
     this.score += Math.hypot(this.car.vx, this.car.vz) * dt * 0.04;
     // the last second and a bit, for a rewind
     this.histT += dt;
@@ -269,6 +271,6 @@ export class Bot {
   damage(n) {
     if (this.stalled > 0) return;
     this.hp = Math.max(0, this.hp - n * 0.5);
-    if (this.hp <= 0) this.stalled = 10;
+    if (this.hp <= 0) { this.stalled = 10; this.recovering = false; }
   }
 }

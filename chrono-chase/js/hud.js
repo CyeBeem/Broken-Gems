@@ -80,7 +80,7 @@ export class HUD {
     this.style("hpBar", "--v", (clamp(g.hp / g.maxHp, 0, 1)).toFixed(3));
     $("hpBar").classList.toggle("low", g.hp < g.maxHp * 0.3);
     $("hpBar").classList.toggle("dead", g.stalled > 0);
-    this.set("hullTxt", g.stalled > 0 ? "DEAD " + Math.ceil(g.stalled) : g.recovering ? "REPAIR" : "HULL");
+    this.set("hullTxt", g.stalled > 0 ? "DEAD " + Math.ceil(g.stalled) : g.recovering ? (g.mp ? "LAST HULL" : "REPAIR") : "HULL");
 
     // ── energy: blue to 100, yellow overflow past it ──
     const e = g.skills.energy;

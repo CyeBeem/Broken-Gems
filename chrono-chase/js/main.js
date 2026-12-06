@@ -235,15 +235,22 @@ G.hud = new HUD(G);
 /* ── hooks the pursuit calls ── */
 G.say = (text, kind) => G.hud.callout(text, kind || "trick");
 G.shake = n => cam.shake(n);
-G.damage = (amount, kind) => {
+G.damage = (amount, kind, by) => {
   if (G.mode !== "play" || G.stop || G.stalled > 0) return;
+  // (multiplayer) who did it, if it was a police player
+  if (by && G.mp && G.mp.isCopPlayer(by)) G.copHit = { by, t: performance.now() };
   amount *= 0.5;
   G.hp = Math.max(0, G.hp - amount);
   G.lastHurt = G.runTime; G.lastDanger = G.runTime;
   G.dmgFlash = Math.min(1, G.dmgFlash + amount / 25);
   cam.shake(Math.min(0.8, amount / 30));
   if (kind === "blast" || kind === "bullet") audio.crash(Math.min(1, amount / 30), G.car.x, G.car.z);
-  if (G.hp <= 0) stall();
+  if (G.hp <= 0) {
+    // destroyed a second time, still on the half hull it came back with,
+    // by a police player: caught -- how a cop in the air makes an arrest
+    if (G.mp && G.recovering && G.copHit && performance.now() - G.copHit.t < 2500) { G.hp = 0; G.mp.destroyed(G.copHit.by); return; }
+    stall();
+  }
 };
 /* Out of hull: the engine dies for 10 s, then limps back from 20 % to full
    over 20 s. Only an arrest ends the run. */
@@ -575,13 +582,13 @@ function copContacts(c) {
         hurtUnit(u, 1e6);
         spinOut(c, (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 2), 0.9);
         c.vx *= 0.6; c.vz *= 0.6;
-        if (!(u.hitT > G.runTime - 0.6)) G.damage(10, "crash");
+        if (!(u.hitT > G.runTime - 0.6)) G.damage(10, "crash", u.nid);
         u.hitT = G.runTime;
         cam.shake(0.7);
       } else if (hitV > 3 || touching && u.goal === "block" && u.cut && sp > 8) {
         if (!(u.hitT > G.runTime - 0.6)) sideHit(c, u, hitV);
         if (!(u.hitT > G.runTime - 0.6)) {
-          G.damage(10, "crash");
+          G.damage(10, "crash", u.nid);
           audio.crash(Math.min(1.3, hitV / 20 + 0.3), (c.x + u.x) / 2, (c.z + u.z) / 2);
           fx.spark((c.x + u.x) / 2, 0.8, (c.z + u.z) / 2, 8 + hitV * 0.6);
           cam.shake(Math.min(0.7, hitV / 40 + 0.15));
@@ -874,7 +881,7 @@ function timeShiftHealth(res) {
     let t = res.ahead;
     if (G.stalled > 0) {
       const s = Math.min(t, G.stalled); G.stalled -= s; t -= s;
-      if (G.stalled <= 0) { G.stalled = 0; G.hp = 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
+      if (G.stalled <= 0) { G.stalled = 0; G.hp = G.mp ? G.maxHp * 0.5 : 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
     }
     if (G.recovering && t > 0) { G.hp = Math.min(G.maxHp, G.hp + t * 4); if (G.hp >= G.maxHp) G.recovering = false; }
   }
@@ -1016,7 +1023,11 @@ function racerStep(dt) {
       G.stalled -= wdt;
       if (Math.random() < wdt * 12) fx.smokePuff(c.x, c.y + 1.0, c.z, 1, { c: 0.06, a: 0.55, s0: 0.8, s1: 3.5, life: 2, vy: 2.4 });
       if (Math.random() < wdt * 6) fx.glow.add({ x: c.x + (Math.random() - 0.5), y: c.y + 0.9, z: c.z + 1 + (Math.random() - 0.5), vx: 0, vy: 2, vz: 0, life: 0.4, s0: 0.8, s1: 0.2, r: 4, g: 1.5, b: 0.3, a: 1, shape: 3 });
-      if (G.stalled <= 0) { G.hp = 20; G.recovering = true; G.hud.callout("ENGINE BACK", "good"); }
+      if (G.stalled <= 0) {
+        // multiplayer: back on half a hull, and until it's repaired, destroyed again means caught
+        G.hp = G.mp ? G.maxHp * 0.5 : 20; G.recovering = true;
+        G.hud.callout("ENGINE BACK", "good", G.mp ? "HALF HULL · WRECKED AGAIN = CAUGHT" : "");
+      }
     } else if (G.recovering) {
       G.hp = Math.min(G.maxHp, G.hp + wdt * 4);
       if (G.hp >= G.maxHp) G.recovering = false;

@@ -87,7 +87,7 @@ export const ABIL = {
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
   salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
-  deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace and reload twice as fast (toggle)" },
+  deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace: reload twice as fast, and shells home in while the car holds its line (toggle)" },
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
   bombs:       { name: "MISSILE", cd: 8, range: 320, desc: "Locked on: a homing missile. No lock: six bombs on your path" },
   gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
@@ -205,6 +205,32 @@ export class Pilot {
     }
     this.sync(dt);
   }
+  /* Deployed artillery: its shells home in a little, while the car holds its heading. */
+  shellSeek(L, ox, oz) {
+    if (!this.deployed || !L || Math.hypot(L.vx || 0, L.vz || 0) < 4) return null;
+    return { tgt: L.nid, dir: Math.atan2(L.vx, L.vz), ox, oz };
+  }
+  /* Top speed against the getaway car being chased (the one locked on to,
+     or the nearest): anywhere out of reach -- off to the side, ahead, or a
+     long way back -- always quicker than it is going, so you can catch up;
+     tucked in within about a building's length behind it, a touch slower
+     than it, so you have to out-drive it for the last bit. Blended by
+     distance and eased in over a second or so: never a jump. */
+  chaseMax(dt, base) {
+    const s = this.s, M = this.M;
+    let T = this.seek && M.racerByNid ? M.racerByNid(this.seek.nid) : null;
+    if (!T && M.racersNear) { let bd = 1e9; for (const L of M.racersNear(s.x, s.z, 700)) { const d = Math.hypot(L.x - s.x, L.z - s.z); if (d < bd) { bd = d; T = L; } } }
+    let want = base;
+    if (T) {
+      const vR = Math.hypot(T.vx || 0, T.vz || 0), d = Math.hypot(T.x - s.x, T.z - s.z);
+      const fast = Math.max(base, vR * 1.2 + 6);
+      const behind = vR > 3 && ((s.x - T.x) * T.vx + (s.z - T.z) * T.vz) < 0;
+      const near = behind ? Math.max(18, Math.min(base, vR * 0.95)) : base;
+      want = lerp(near, fast, smooth(15, 45, d));
+    }
+    this.capV = this.capV == null ? want : damp(this.capV, want, 1.5, dt);
+    return this.capV;
+  }
   reloadMul(k) { return this.deployed && k === "q" ? 2 : 1; }      // deployed artillery reloads twice as fast
 
   driveStep(dt, I) {
@@ -213,6 +239,9 @@ export class Pilot {
     const locked = this.fx.brace || this.deployed;
     if (this.fx.nitro) Tc = Object.assign({}, T, { maxSpeed: T.maxSpeed * 1.32, accel: T.accel * 2.3 });
     if (this.fx.ram) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * 1.12, accel: Tc.accel * 2.6, yawRateLow: Tc.yawRateLow * 0.8, yawRateHigh: Tc.yawRateHigh * 0.8 });
+    // keeping up with the getaway car (see chaseMax)
+    const mul = this.chaseMax(dt, T.maxSpeed) / T.maxSpeed;
+    if (Math.abs(mul - 1) > 0.01) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * mul, accel: Tc.accel * Math.max(1, 1 + (mul - 1) * 1.5) });
     const boost = I.boost && I.throttle > 0 && this.energy > 2 && !locked;
     if (boost) { this.energy -= 26 * dt; this.sinceBoost = 0; }
     const ctl = { steer: locked ? 0 : I.steer, throttle: locked ? 0 : I.throttle, brake: locked ? 1 : I.brake, noReverse: !!locked, boost, rocket: false, hand: I.space || !!this.fx.jturn };
@@ -229,7 +258,7 @@ export class Pilot {
   /* Helicopters and the drone. */
   flyStep(dt, I) {
     const s = this.s, d = this.def, drone = this.cls === "drone";
-    const max = d.speed * (I.boost && false ? 1.2 : 1), acc = (d.accel || 9) * (drone ? 1.3 : 1.7);
+    const max = this.chaseMax(dt, d.speed), acc = (d.accel || 9) * (drone ? 1.3 : 1.7);
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
     const fwd = I.throttle - I.brake;
     const wantX = fx * fwd * max, wantZ = fz * fwd * max;
@@ -577,12 +606,15 @@ export class Pilot {
       }
       case "salvo": {
         if (!need(A.range)) return false;
-        for (let k = 0; k < 6; k++) { const t = 2.2 + k * 0.35; P.shell(L.x + L.vx * t + (Math.random() - 0.5) * 8, L.z + L.vz * t + (Math.random() - 0.5) * 8, t, 5.5, 22, u); }
+        for (let k = 0; k < 6; k++) {
+          const t = 2.2 + k * 0.35, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
+          P.shell(L.x + L.vx * t + ox, L.z + L.vz * t + oz, t, 5.5, 22, u, null, this.shellSeek(L, ox, oz));
+        }
         M.audio.cannon(s.x, s.z, true); return true;
       }
       case "heavyShell": {
         if (!need(A.range)) return false;
-        const t = 2.6; P.shell(L.x + L.vx * t, L.z + L.vz * t, t, 8, 38, u);
+        const t = 2.6; P.shell(L.x + L.vx * t, L.z + L.vz * t, t, 8, 38, u, null, this.shellSeek(L, 0, 0));
         M.audio.cannon(s.x, s.z, true); return true;
       }
       case "bombs": {

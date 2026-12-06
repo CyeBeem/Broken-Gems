@@ -951,9 +951,26 @@ export class MP {
     if (g.myTeam === "racer" && g.me.status === ST.FREE && G.mode === "play") T.push({ p: this.ownCar, damage: G.damage, knock: G.knock });
     for (const B of this.bots) if (B.E.status === ST.FREE) {
       const c = B.bot.car;
-      T.push({ p: c, damage: n => B.bot.damage(n), knock: (dx, dz, f) => { const d = Math.hypot(dx, dz) || 1; c.vx += dx / d * f; c.vz += dz / d * f; } });
+      T.push({ p: c, damage: (n, k, by) => this.botHit(B, n, by), knock: (dx, dz, f) => { const d = Math.hypot(dx, dz) || 1; c.vx += dx / d * f; c.vz += dz / d * f; } });
     }
     return T;
+  }
+
+  /* A police player (not the AI)? */
+  isCopPlayer(n) { const E = n && this.game && this.game.byNid.get(n); return !!(E && E.team === "police"); }
+  /* (host) An AI getaway car hit. Destroyed a second time while it's still
+     repairing, by a police player: caught. */
+  botHit(B, n, by) {
+    const b = B.bot, repairing = b.recovering;
+    b.damage(n);
+    if (repairing && b.stalled > 0 && this.isCopPlayer(by) && B.E.status === ST.FREE) { b.stalled = 0; this.caught(B.E.id, [by]); }
+  }
+  /* My car destroyed a second time, before it repaired, by a police player. */
+  destroyed(by) {
+    const g = this.game;
+    if (!g || g.me.status !== ST.FREE) return;
+    this.G.hud.callout("DESTROYED", "bad");
+    this.busted([by]);
   }
 
   /* ── police abilities landing on a getaway car ──────────────────────── */
@@ -974,7 +991,7 @@ export class MP {
     if (this.role === "host") {
       const B = this.bots.find(b => b.E.nid === d.to);
       if (B) {
-        if (kind === "zap") { B.bot.damage(x.dmg || 4); B.eff.zap = x.t || 1; }
+        if (kind === "zap") { this.botHit(B, x.dmg || 4, d.by); B.eff.zap = x.t || 1; }
         else if (kind === "emp") B.bot.energy = Math.max(0, B.bot.energy - (x.drain || 30));
         else if (kind === "harpoon") B.eff.harpoon = { t: x.t, from: x.from };
         else if (kind === "snare") B.eff.snare = x.t;
@@ -985,7 +1002,7 @@ export class MP {
     if (d.to !== this.myNid || g.myTeam !== "racer" || g.me.status !== ST.FREE) return;
     const E = this.eff;
     switch (kind) {
-      case "zap": G.damage(x.dmg || 4, "zap"); E.zap = Math.max(E.zap || 0, x.t || 1); if ((x.t || 1) > 0.5) { G.hud.callout("ENGINE CUT", "bad"); K.audio.zap(); } break;
+      case "zap": G.damage(x.dmg || 4, "zap", d.by); E.zap = Math.max(E.zap || 0, x.t || 1); if ((x.t || 1) > 0.5) { G.hud.callout("ENGINE CUT", "bad"); K.audio.zap(); } break;
       case "emp": G.skills.energy = Math.max(0, G.skills.energy - (x.drain || 30)); E.emp = x.t || 2; G.hud.callout("EMP", "bad", "ENERGY DRAINED"); K.audio.zap(); break;
       case "track": if (!x.quiet && !(E.track > 0)) G.hud.callout("TRACKED", "warn", "EVERY COP CAN SEE YOU"); E.track = Math.max(E.track || 0, x.t || 3); break;
       case "harpoon": E.harpoon = { t: x.t || 2, from: x.from }; G.hud.callout("HARPOONED", "bad"); break;
@@ -1121,7 +1138,7 @@ export class MP {
       lockable: (range, air) => mp.lockable(range, air),
       racersNear: (x, z, r) => mp.racerList().filter(L => Math.hypot(L.x - x, L.z - z) <= r),
       racerByNid: n => mp.racerList().find(L => L.nid === n) || null,
-      effect: (L, kind, d) => mp.ev("fx", { to: L ? L.nid : 0, kind, d }),
+      effect: (L, kind, d) => mp.ev("fx", { to: L ? L.nid : 0, kind, d, by: mp.myNid }),
       deny: (k, why) => mp.ui.copDeny(k, why),
       fired: k => mp.ui.copFired(k),
       wrecked: kind => mp.pilotWrecked(kind),
