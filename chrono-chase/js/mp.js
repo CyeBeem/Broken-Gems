@@ -23,13 +23,15 @@ import { CITY, SCORE, UNITS, AIR_ROLES, MAX_STARS, starHeat } from "./config.js"
 import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
 import { clamp, wrapAngle } from "./util.js";
+import { DEFAULT_PAINT, PAINTS, clash, nearestFree, validPaint } from "./paint.js";
 
 const $ = id => document.getElementById(id);
 const P = CITY.PITCH;
 export const MAX_HUMANS = 8, MAX_BOTS = 6;
 const HEAD = 5, SEND_DT = 1 / 20;
 const NID_BOT = 50000, NID_PLAYER = 60000;
-export const PAINTS = [0x9e0c18, 0x1450d8, 0xe0a414, 0x12a35a, 0x8a1fc2, 0xe0601a, 0xdcdce4, 0x0fb5b5, 0xd0247a, 0x2a2a30, 0x7ac70c, 0x6b3a1c];
+/* AI racers take bright, easy-to-follow colours first. */
+const BOT_PAINTS = [0x1450d8, 0xe0a414, 0x12a35a, 0xe0601a, 0x8a1fc2, 0x0fb5b5, 0xd0247a, 0x7ac70c, 0x5aa8f0, 0xdcdce4];
 const BOT_NAMES = ["VIPER", "GHOST", "BLITZ", "NOVA", "RIOT", "EMBER", "JINX", "HAVOC"];
 export const DEFAULTS = { win: "lps", revives: true, timer: 10 };
 export const ST = { FREE: 0, CAUGHT: 1, OUT: 2, WAIT: 3 };
@@ -64,6 +66,7 @@ export class MP {
 
   /* ── what main.js asks ──────────────────────────────────────────────── */
   get myNid() { return this.game && this.game.me ? this.game.me.nid : 0; }
+  get myPaint() { const c = Prefs.get("mpPaint", DEFAULT_PAINT); return validPaint(c) ? c : DEFAULT_PAINT; }
   get myName() { return cleanName(Prefs.get("name", "")) || "PLAYER"; }
   openHub(msg) { this.ui.openHub(msg); }
   me() { return this.game && this.game.me; }
@@ -73,12 +76,12 @@ export class MP {
   /* ── session ────────────────────────────────────────────────────────── */
   async host(name, pub, settings) {
     const R = { name, pub, showCode: false, settings: { win: settings.win, revives: settings.revives, timer: settings.timer },
-      aiSquad: true, leader: "host", players: [{ id: "host", name: this.myName, team: "racer", slot: 0, ping: 0 }], bots: [], phase: "lobby", max: MAX_HUMANS };
+      aiSquad: true, leader: "host", players: [{ id: "host", name: this.myName, team: "racer", slot: 0, ping: 0, want: this.myPaint, paint: this.myPaint, rAt: 0 }], bots: [], phase: "lobby", max: MAX_HUMANS };
     const L = await Lobbies.create(name, pub, this.infoFor(R));
     R.id = L.id; R.code = L.code;
     this.room = R; this.token = L.token;
     this.role = "host"; this.myId = "host"; this.G.mp = this;
-    this.slotSeq = 1; this.botSeq = 1;
+    this.slotSeq = 1; this.botSeq = 1; this.rSeq = 1;
     this.net = new HostNet({ id: L.id, token: L.token }, {
       join: (p, h) => this.onJoin(p, h), leave: p => this.onLeave(p), msg: (p, m) => this.onHostMsg(p, m), bin: (p, b) => this.onHostBin(p, b)
     });
@@ -92,7 +95,7 @@ export class MP {
     const J = await Lobbies.join(q);
     this.role = "client"; this.myId = J.peer; this.G.mp = this; this.room = null;
     const net = this.net = new ClientNet({ msg: m => this.net === net && this.onClientMsg(m), bin: b => this.net === net && this.onClientBin(b), lost: () => this.net === net && this.lost() });
-    try { await net.connect(J.id, J.peer, { name: this.myName }, onStatus); }
+    try { await net.connect(J.id, J.peer, { name: this.myName, paint: this.myPaint }, onStatus); }
     catch (e) { if (this.net === net) this.cleanup(); throw e; }
     if (this.net !== net) { net.stop(); throw new Error("cancelled"); }
     this.syncTicker();
@@ -135,7 +138,9 @@ export class MP {
     const R = this.room, p = R && R.players.find(x => x.id === id);
     if (!p || p.team === team || R.phase !== "lobby") return;
     p.team = team;
+    if (team === "racer") p.rAt = this.rSeq++;
     if (!R.players.some(x => x.team === "police")) R.aiSquad = true;
+    this.assignPaints();
     this.sendRoom();
   }
   kick(id) {
@@ -145,6 +150,7 @@ export class MP {
     R.players = R.players.filter(x => x.id !== id);
     if (!R.players.some(x => x.team === "police")) R.aiSquad = true;
     if (p) this.ui.toast(`${p.name} WAS KICKED`);
+    if (!this.game) this.assignPaints();
     if (this.game && p) { const E = this.game.roster.get(p.id); if (E) { this.feed(`<b>${esc(E.name)}</b> was kicked`); if (E.team === "racer" && E.status !== ST.OUT) this.setStatus(E.id, ST.OUT); E.left = true; } this.recs.delete(NID_PLAYER + p.slot); this.squadCheck(); }
     this.sendRoom(); this.beat();
   }
@@ -165,10 +171,54 @@ export class MP {
     const R = this.room; if (!R || R.bots.length >= MAX_BOTS) return;
     const used = new Set(R.bots.map(b => b.name));
     const name = BOT_NAMES.find(n => !used.has(n)) || "BOT " + this.botSeq;
-    R.bots.push({ id: "b" + this.botSeq++, name });
+    const taken = this.racerPaints(null), want = [...BOT_PAINTS, ...PAINTS].find(c => !clash(c, taken)) ?? DEFAULT_PAINT;
+    R.bots.push({ id: "b" + this.botSeq++, name, want, paint: want, rAt: this.rSeq++ });
+    this.assignPaints();
     this.sendRoom(); this.beat();
   }
-  removeBot(id) { const R = this.room; if (!R) return; R.bots = R.bots.filter(b => b.id !== id); this.sendRoom(); this.beat(); }
+  removeBot(id) { const R = this.room; if (!R) return; R.bots = R.bots.filter(b => b.id !== id); this.assignPaints(); this.sendRoom(); this.beat(); }
+
+  /* ── paint ──────────────────────────────────────────────────────────── */
+  /* Colours the racers already have (everyone on Racer, AI racers too), but
+     not the one asking. */
+  racerPaints(exceptId) {
+    const R = this.room, out = [];
+    if (!R) return out;
+    for (const p of R.players) if (p.team === "racer" && p.id !== exceptId && p.paint != null) out.push({ c: p.paint, n: p.name, id: p.id });
+    for (const b of R.bots) if (b.id !== exceptId && b.paint != null) out.push({ c: b.paint, n: b.name, id: b.id, bot: true });
+    return out;
+  }
+  /* (host) Every racer gets their own colour. Whoever joined Racer first keeps
+     theirs; a later one with a clash gets the closest free colour (and gets
+     their own back as soon as it's free again). */
+  assignPaints() {
+    const R = this.room; if (!R) return;
+    const racers = [...R.players.filter(p => p.team === "racer"), ...R.bots].sort((a, b) => (a.rAt ?? 0) - (b.rAt ?? 0));
+    const taken = [];
+    for (const p of racers) { p.paint = nearestFree(p.want, taken); taken.push({ c: p.paint, n: p.name }); }
+    for (const p of R.players) if (p.team !== "racer") p.paint = p.want;
+  }
+  /* Someone picks a colour. Returns null, or the racer it's too close to. */
+  pickPaint(id, c) {
+    const R = this.room, p = R && R.players.find(x => x.id === id);
+    if (!p || !validPaint(c) || R.phase === "game") return null;
+    const hit = clash(c, this.racerPaints(id));
+    if (hit) return hit;
+    p.want = c;
+    this.assignPaints();
+    this.sendRoom();
+    return null;
+  }
+  /* Me: pick a colour (the leader checks it). */
+  choosePaint(c) {
+    if (!validPaint(c)) return null;
+    const hit = clash(c, this.racerPaints(this.myId));
+    if (hit) return hit;
+    Prefs.set("mpPaint", c);
+    if (this.role === "host") this.pickPaint(this.myId, c);
+    else if (this.net) this.net.send({ t: "paint", c });
+    return null;
+  }
   setSettings(S) {
     const R = this.room; if (!R) return;
     R.settings = { win: S.win, revives: S.revives, timer: S.timer };
@@ -186,12 +236,13 @@ export class MP {
     let name = cleanName(hello && hello.name || "") || "PLAYER";
     const taken = new Set(R.players.map(x => x.name));
     for (let k = 2; taken.has(name); k++) name = (cleanName(hello && hello.name || "") || "PLAYER").slice(0, 13) + " " + k;
-    const pl = { id: p.id, name, team: "neutral", slot: this.slotSeq++, ping: 0 };
+    const want = validPaint(hello && hello.paint) ? hello.paint : DEFAULT_PAINT;
+    const pl = { id: p.id, name, team: "neutral", slot: this.slotSeq++, ping: 0, want, paint: want };
     R.players.push(pl);
     this.ui.toast(`${name} JOINED`);
     if (this.game) {
       this.feed(`<b>${esc(name)}</b> joined (watching)`);
-      const E = { id: pl.id, name, team: "neutral", slot: pl.slot, nid: NID_PLAYER + pl.slot, paint: pl.slot % PAINTS.length, status: ST.WAIT, score: 0, arrests: 0 };
+      const E = { id: pl.id, name, team: "neutral", slot: pl.slot, nid: NID_PLAYER + pl.slot, paint: pl.paint, status: ST.WAIT, score: 0, arrests: 0 };
       this.game.roster.set(E.id, E); this.game.byNid.set(E.nid, E);
     }
     this.sendRoom(); this.beat();
@@ -204,6 +255,7 @@ export class MP {
     R.players = R.players.filter(x => x !== pl);
     if (!R.players.some(x => x.team === "police")) R.aiSquad = true;
     this.ui.toast(`${pl.name} LEFT`);
+    if (!this.game) this.assignPaints();
     if (this.game) {
       const E = this.game.roster.get(pl.id);
       if (E) { this.feed(`<b>${esc(E.name)}</b> left`); if (E.team === "racer" && E.status !== ST.OUT) this.setStatus(E.id, ST.OUT); E.left = true; }
@@ -221,6 +273,8 @@ export class MP {
       }
     } else if (m.t === "sc") {
       const E = this.game && this.game.roster.get(p.id); if (E) E.score = +m.s || 0;
+    } else if (m.t === "paint") {
+      this.pickPaint(p.id, m.c);
     } else if (m.t === "pong") {
       const pl = this.room && this.room.players.find(x => x.id === p.id);
       if (pl) { pl.ping = Math.round(performance.now() - m.k); if (!this.game) this.ui.renderLobby(); }
@@ -300,8 +354,8 @@ export class MP {
     const spawns = {};
     let k = 0;
     for (const p of [...racers, ...R.bots]) { spawns[p.id] = { x: base.x + (k % 2 ? 3.2 : -3.2), z: base.z - Math.floor(k / 2) * 11, yaw: 0 }; k++; }
-    const roster = R.players.map(p => ({ id: p.id, name: p.name, team: p.team, slot: p.slot, nid: NID_PLAYER + p.slot, paint: p.slot % PAINTS.length }));
-    R.bots.forEach((b, n) => roster.push({ id: b.id, name: b.name, team: "racer", slot: 0, nid: NID_BOT + n, paint: (PAINTS.length - 1 - n) % PAINTS.length, bot: true }));
+    const roster = R.players.map(p => ({ id: p.id, name: p.name, team: p.team, slot: p.slot, nid: NID_PLAYER + p.slot, paint: p.paint ?? DEFAULT_PAINT }));
+    R.bots.forEach((b, n) => roster.push({ id: b.id, name: b.name, team: "racer", slot: 0, nid: NID_BOT + n, paint: b.paint ?? BOT_PAINTS[n % BOT_PAINTS.length], bot: true }));
     const r = { roster, spawns, settings: { ...R.settings }, aiSquad: R.aiSquad, head: HEAD, base };
     R.phase = "game";
     this.lastStart = r;
@@ -349,7 +403,7 @@ export class MP {
     const sp = r.spawns[this.myId] || Object.values(r.spawns)[0] || { x: 0, z: 0, yaw: 0 };
     K.resetRacer(sp);
     this.ownCar = G.car;
-    this.setPaint(me.paint ?? 0);
+    this.setPaint(me.paint ?? DEFAULT_PAINT);
     G.camPos = { x: sp.x, z: sp.z };
     // the leader drives the AI getaway cars
     this.bots = [];
@@ -1147,7 +1201,7 @@ export class MP {
   /* ── snapshots ──────────────────────────────────────────────────────── */
   recCar(s, nid, paint, status, extra) {
     return {
-      kind: 0, type: paint, nid, x: s.x, z: s.z, y: s.y, yaw: s.yaw, vx: s.vx, vy: s.vy, vz: s.vz, yawRate: s.yawRate, steer: s.steer || 0,
+      kind: 0, type: 0, nid, x: s.x, z: s.z, y: s.y, yaw: s.yaw, vx: s.vx, vy: s.vy, vz: s.vz, yawRate: s.yawRate, steer: s.steer || 0,
       flags: extra.flags || 0, flags2: (s.onGround ? 0 : F2.AIR) | (extra.tracked ? F2.SPOT : 0), hp: extra.hp ?? 1, status, extra: Math.round(clamp(extra.bust || 0, 0, 1) * 255), owner: extra.owner || 0
     };
   }
@@ -1211,7 +1265,8 @@ export class MP {
         C = { nid: r.nid, s: newCarState(r.x, r.z, r.yaw), rec: r, recT: now, view: null };
         C.s.y = r.y;
         this.cars.set(r.nid, C);
-        this.makeView(C, r.type);
+        const PE = this.game.byNid.get(r.nid);
+        this.makeView(C, PE && validPaint(PE.paint) ? PE.paint : DEFAULT_PAINT);
       }
       C.rec = r; C.recT = now; C.status = r.status; C.tracked = !!(r.flags2 & F2.SPOT); C.hp = r.hp;
       const E = this.game.byNid.get(r.nid);
@@ -1289,12 +1344,12 @@ export class MP {
   /* ── cars to look at ────────────────────────────────────────────────── */
   findPaint() {
     this.ownPaint = null;
-    this.K.view.h.root.traverse(o => { if (!this.ownPaint && o.isMesh && o.material && o.material.color && o.material.color.getHex() === PAINTS[0]) this.ownPaint = o.material; });
+    this.K.view.h.root.traverse(o => { if (!this.ownPaint && o.isMesh && o.material && o.material.color && o.material.color.getHex() === DEFAULT_PAINT) this.ownPaint = o.material; });
   }
-  setPaint(k) { if (this.ownPaint) this.ownPaint.color.setHex(k === null ? PAINTS[0] : PAINTS[k % PAINTS.length]); }
+  setPaint(c) { if (this.ownPaint) this.ownPaint.color.setHex(validPaint(c) ? c : DEFAULT_PAINT); }
   async makeView(holder, paint) {
-    const k = (paint || 0) % PAINTS.length;
-    if (!this.mats[k]) { this.mats[k] = playerMaterials(this.G.quality); this.mats[k].paint.color.setHex(PAINTS[k]); }
+    const k = validPaint(paint) ? paint : DEFAULT_PAINT;
+    if (!this.mats[k]) { this.mats[k] = playerMaterials(this.G.quality); this.mats[k].paint.color.setHex(k); }
     try {
       const h = await playerCar(this.mats[k]);
       const v = new PlayerView(h);

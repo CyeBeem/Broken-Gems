@@ -493,3 +493,29 @@ body[data-mode="play"].veh-open, body[data-mode="count"].veh-open, body[data-mod
 .mr-row b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #mpTop { z-index: 1; }
 .settings .seg, .settings .switch { justify-self: start; }
+
+/* lobby: racer paint */
+.team { min-height: 236px; }
+.paint-row { display: grid; grid-template-columns: 150px 150px 1fr 190px; align-items: center; gap: 16px; width: 100%; background: rgba(255, 255, 255, 0.035); padding: 8px 14px; }
+.paint-car { width: 150px; height: 52px; color: #9e0c18; filter: drop-shadow(0 0 10px color-mix(in srgb, currentColor 35%, transparent)); transition: color .18s; }
+.paint-car .body { fill: currentColor; }
+.paint-info { display: flex; flex-direction: column; gap: 3px; text-align: left; min-width: 0; }
+.paint-info b { font: italic 800 24px/1 var(--num); letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.paint-info em { font: 600 10px/1.3 var(--ui); font-style: normal; letter-spacing: .12em; color: var(--mute); min-height: 13px; }
+.paint-info em.bad { color: var(--red); }
+.paint-row.bad .paint-info em { animation: deny .3s; }
+.swatches { display: grid; grid-template-columns: repeat(9, 1fr); gap: 6px; }
+.sw { position: relative; height: 24px; border: 0; padding: 0; cursor: pointer; background: var(--c); transform: skewX(var(--skew)); box-shadow: inset 0 -6px 0 rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.25); transition: transform .1s, outline-color .1s; outline: 2px solid transparent; outline-offset: 2px; }
+.sw:hover { transform: skewX(var(--skew)) translateY(-2px); }
+.sw.on { outline-color: var(--text); }
+.sw.taken { cursor: not-allowed; opacity: .38; }
+.sw.taken::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to top right, transparent calc(50% - 1.5px), rgba(10, 10, 14, 0.9) calc(50% - 1.5px), rgba(10, 10, 14, 0.9) calc(50% + 1.5px), transparent calc(50% + 1.5px)); }
+.sw.taken:hover { transform: skewX(var(--skew)); }
+.paint-row.ro .sw, .paint-row.ro input { pointer-events: none; }
+.paint-row.ro .swatches, .paint-row.ro .paint-custom { opacity: .5; }
+.paint-custom { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.paint-custom input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 12px; margin: 0; background: var(--track); cursor: pointer; transform: skewX(var(--skew)); outline: 0; }
+.paint-custom input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 8px; height: 18px; background: #fff; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.6); }
+.paint-custom input[type=range]::-moz-range-thumb { width: 8px; height: 18px; border: 0; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.6); }
+#ppHue { --track: linear-gradient(90deg, #e31c1c, #e3a01c, #c8e31c, #1ce35a, #1ce3d0, #1c78e3, #4a1ce3, #b41ce3, #e31c8c, #e31c1c); }
+.pcard .chip { width: 12px; height: 12px; flex: none; background: var(--c); transform: none !important; box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.25); }

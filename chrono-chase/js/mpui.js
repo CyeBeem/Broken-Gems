@@ -9,6 +9,7 @@ import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
 import { fmtInt } from "./util.js";
 import { DEFAULTS, MAX_BOTS, ST, esc } from "./mp.js";
+import { SWATCHES, DEFAULT_PAINT, clash, hsl, toHSL, css } from "./paint.js";
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -17,6 +18,8 @@ const CLS = { car: "GROUND", moto: "BIKE", hover: "HOVER", air: "HELICOPTER", dr
 const BOOST = { car: "BOOST", moto: "BOOST", hover: "BOOST", air: "DESCEND", drone: "DESCEND", jet: "DIVE", gunship: "FAST AIM" };
 const FILTERS = { q: "", vis: "all", ai: "any", mode: "any", timer: "any", hideFull: false, notStarted: false };
 const modeLabel = i => i.win === "lps" ? "LAST ONE STANDING" : "EVERYONE CAUGHT" + (i.rev ? " + REVIVES" : "");
+const swatchName = c => (SWATCHES.find(s => s[0] === c) || [0, "CUSTOM"])[1];
+const tone2l = t => 0.14 + t / 100 * 0.68, l2tone = l => Math.round(Math.max(0, Math.min(100, (l - 0.14) / 0.68 * 100)));
 const seg = (k, opts, cur, ro) => `<div class="seg${ro ? " ro" : ""}" data-k="${k}">` +
   opts.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(v) === String(cur) ? "on" : ""}"><b>${l}</b></button>`).join("") + "</div>";
 
@@ -30,6 +33,19 @@ export class MPUI {
   bind() {
     const K = this.K, mp = this.mp;
     const on = (id, fn) => $(id).addEventListener("click", e => { K.audio.start(); K.audio.ui("click"); fn(e); });
+    // racer paint
+    $("ppSw").innerHTML = SWATCHES.map(([c, n]) => `<button type="button" class="sw" data-c="${c}" style="--c:${css(c)}" title="${n}"></button>`).join("");
+    $("ppSw").addEventListener("click", e => { const b = e.target.closest(".sw"); if (b) { K.audio.start(); this.pickPaint(+b.dataset.c, true); } });
+    const slid = fin => {
+      const c = hsl(+$("ppHue").value, 0.78, tone2l(+$("ppTone").value));
+      clearTimeout(this.paintT);
+      if (fin) this.pickPaint(c, true);
+      else { this.paintPreview(c); this.paintT = setTimeout(() => this.pickPaint(c, false), 140); }
+    };
+    for (const id of ["ppHue", "ppTone"]) {
+      $(id).addEventListener("input", () => { this.sliding = true; slid(false); });
+      $(id).addEventListener("change", () => { this.sliding = false; slid(true); });
+    }
     // hub
     on("btnMpJoin", () => { if (this.needName()) this.openBrowse(); });
     on("btnMpCreate", () => { if (this.needName()) this.openCreate(); });
@@ -326,9 +342,63 @@ export class MPUI {
     this.K.showScreen("mpLobbyScreen");
     this.renderLobby();
   }
+  /* ── racer paint ────────────────────────────────────────────────────── */
+  /* Try a colour: refused (with who has it) if it's too close to another racer's. */
+  pickPaint(c, loud) {
+    const hit = this.mp.choosePaint(c);
+    if (hit) {
+      // a refused swatch leaves your car as it was; a slider shows where it is
+      const m = $("ppMsg"), msg = `${swatchName(c)} IS TOO CLOSE TO ${hit.n}'S`;
+      if (loud && !this.sliding) { m.textContent = msg; m.classList.add("bad"); clearTimeout(this.msgT); this.msgT = setTimeout(() => this.renderPaint(), 2200); }
+      else this.paintPreview(c, `TOO CLOSE TO ${hit.n}'S`);
+      if (loud) { this.K.audio.ui("denied"); const r = $("lbPaint"); r.classList.remove("bad"); void r.offsetWidth; r.classList.add("bad"); }
+      return;
+    }
+    if (loud) this.K.audio.ui("click");
+    this.pending = c; this.pendingAt = performance.now();
+    this.paintPreview(c);
+  }
+  paintPreview(c, err) {
+    $("lbPaint").querySelector(".paint-car").style.color = css(c);
+    $("ppName").textContent = swatchName(c);
+    const m = $("ppMsg");
+    if (err) { m.textContent = err; m.classList.add("bad"); }
+    else {
+      const taken = this.mp.racerPaints(this.mp.myId), hit = clash(c, taken);
+      m.classList.toggle("bad", !!hit);
+      m.textContent = hit ? `TOO CLOSE TO ${hit.n}'S` : this.paintNote || "";
+    }
+    $("ppTone").style.setProperty("--track", `linear-gradient(90deg, ${css(hsl(+$("ppHue").value, 0.78, tone2l(0)))}, ${css(hsl(+$("ppHue").value, 0.78, 0.48))}, ${css(hsl(+$("ppHue").value, 0.78, tone2l(100)))})`);
+  }
+  renderPaint() {
+    const mp = this.mp, R = mp.room, me = R.players.find(p => p.id === mp.myId);
+    if (!me) return;
+    const want = me.want ?? DEFAULT_PAINT, has = me.paint ?? want;
+    if (this.pending != null && (this.pending === want || performance.now() - this.pendingAt > 2000)) this.pending = null;
+    const c = this.pending ?? (me.team === "racer" ? has : want);
+    const taken = mp.racerPaints(mp.myId);
+    $("ppSw").querySelectorAll(".sw").forEach(b => {
+      const k = +b.dataset.c, hit = clash(k, taken);
+      b.classList.toggle("on", k === c);
+      b.classList.toggle("taken", !!hit);
+      b.title = hit ? `${swatchName(k)} · TOO CLOSE TO ${hit.n}'S` : swatchName(k);
+    });
+    const ro = R.phase === "game";
+    $("lbPaint").classList.toggle("ro", ro);
+    this.paintNote = ro ? "LOCKED WHILE A ROUND IS ON"
+      : me.team === "racer" && this.pending == null && has !== want ? "YOUR PICK IS TAKEN · YOU GET IT BACK IF IT FREES UP"
+      : me.team !== "racer" ? "USED WHEN YOU'RE ON RACER" : "";
+    if (!this.sliding) {
+      const H = toHSL(c);
+      if (H.s > 0.2) $("ppHue").value = Math.round(H.h);
+      $("ppTone").value = l2tone(H.l);
+      this.paintPreview(c);
+    }
+  }
   renderLobby() {
     const mp = this.mp, R = mp.room;
     if (!R) return;
+    this.renderPaint();
     const lead = mp.role === "host", open = R.phase === "lobby";
     $("lbName").textContent = R.name;
     $("lbSub").textContent = `${R.pub ? "PUBLIC" : "PRIVATE"} · ${R.players.length} / ${R.max || 8} PLAYERS` + (R.phase === "game" ? " · ROUND IN PROGRESS" : R.phase === "results" ? " · RESULTS" : "");
@@ -341,14 +411,14 @@ export class MPUI {
     // the three columns
     const card = p => {
       const me = p.id === mp.myId, drag = lead && open;
-      return `<div class="pcard${drag ? " drag" : ""}" draggable="${drag}" data-id="${esc(p.id)}"><span class="nm">${esc(p.name)}</span>` +
+      return `<div class="pcard${drag ? " drag" : ""}" draggable="${drag}" data-id="${esc(p.id)}">${p.team === "racer" ? `<span class="chip" style="--c:${css(p.paint ?? DEFAULT_PAINT)}"></span>` : ""}<span class="nm">${esc(p.name)}</span>` +
         (p.id === R.leader ? `<span class="tg lead">LEADER</span>` : "") + (me ? `<span class="tg you">YOU</span>` : "") +
         (p.ping && !me ? `<span class="ping">${p.ping} MS</span>` : "") +
         (lead && !me ? `<button class="x" data-kick="${esc(p.id)}" title="Kick">✕</button>` : "") + "</div>";
     };
     const cols = { racer: [], neutral: [], police: [] };
     for (const p of R.players) (cols[p.team] || cols.neutral).push(card(p));
-    for (const b of R.bots) cols.racer.push(`<div class="pcard ai"><span class="nm">${esc(b.name)}</span><span class="tg">AI</span>${lead && open ? `<button class="x" data-bot="${esc(b.id)}" title="Remove">✕</button>` : ""}</div>`);
+    for (const b of R.bots) cols.racer.push(`<div class="pcard ai"><span class="chip" style="--c:${css(b.paint ?? DEFAULT_PAINT)}"></span><span class="nm">${esc(b.name)}</span><span class="tg">AI</span>${lead && open ? `<button class="x" data-bot="${esc(b.id)}" title="Remove">✕</button>` : ""}</div>`);
     const copsHuman = R.players.some(p => p.team === "police");
     if (R.aiSquad) cols.police.unshift(`<div class="pcard ai"><span class="nm">AI SQUAD</span><span class="tg">AI</span>${lead && open && copsHuman ? `<button class="x" data-squad="1" title="Remove the AI squad">✕</button>` : ""}</div>`);
     for (const t of ["racer", "neutral", "police"]) $("lbTeams").querySelector(`.team[data-team=${t}] .cards`).innerHTML = cols[t].join("");
