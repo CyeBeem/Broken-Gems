@@ -472,6 +472,16 @@ body.gunship #reticle { display: block; }
 #lockBox.locked span { color: var(--red); }
 #lockBox.locked::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg); border: 2px solid var(--red); }
 @keyframes lockBlink { from { opacity: 1; } to { opacity: .25; } }
+/* a missile lock on you / one in the air */
+#mslWarn { position: fixed; left: 50%; top: 15%; transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 5px; pointer-events: none; z-index: 30; }
+#mslWarn.on { display: flex; }
+#mslWarn b { font: italic 800 30px/1 var(--num); letter-spacing: .08em; color: #ffd34a; text-shadow: 0 0 12px rgba(255, 180, 40, .6); }
+#mslWarn span { font: 600 12px var(--ui); letter-spacing: .26em; color: #ffd34a; }
+#mslWarn.s2 b, #mslWarn.s2 span, #mslWarn.s3 b, #mslWarn.s3 span { color: var(--red); text-shadow: 0 0 14px rgba(255, 42, 68, .8); }
+#mslWarn.s1 b { animation: lockBlink .5s steps(2, jump-none) infinite; }
+#mslWarn.s3 b { animation: lockBlink .16s steps(2, jump-none) infinite; }
+#mslWarn i { display: none; width: 0; height: 0; border-left: 13px solid transparent; border-right: 13px solid transparent; border-bottom: 24px solid var(--red); filter: drop-shadow(0 0 8px rgba(255, 42, 68, .8)); margin-bottom: 6px; }
+#mslWarn.s3 i { display: block; }
 #reviveBox, #resetBox, #specBar { position: absolute; left: 50%; transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 6px; }
 #reviveBox { bottom: 30%; }
 #reviveBox.show, #resetBox.show, #specBar.show { display: flex; }
@@ -506,7 +516,7 @@ body[data-mode="play"].mp-menu-open { cursor: auto; }
 
 /* multiplayer: picking a vehicle, menus over a live round */
 .settings:not(.compact) .set-row { display: contents; }
-body.veh-open #hud, body.veh-open #copHud, body.veh-open #tags, body.veh-open #reticle, body.veh-open #lockBox, body.veh-open #mpTop, body.veh-open #miniMap { display: none !important; }
+body.veh-open #hud, body.veh-open #copHud, body.veh-open #tags, body.veh-open #reticle, body.veh-open #lockBox, body.veh-open #mslWarn, body.veh-open #mpTop, body.veh-open #miniMap { display: none !important; }
 body[data-mode="play"].veh-open, body[data-mode="count"].veh-open, body[data-mode="play"].mp-menu-open, body[data-mode="count"].mp-menu-open { cursor: auto; }
 #specName.racer { color: var(--cyan); }
 #specName.police { color: var(--red); }

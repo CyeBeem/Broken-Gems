@@ -43,6 +43,11 @@ function chinOf(geo) {
      spin   clip a front or back corner and turn it round */
 const GOALS = ["block", "pin", "spin"];
 const AIR_INTERCEPT_SHARE = 0.25;  // of the jumps that would draw an air interception, how many actually do (2026-12-05: quartered)
+/* Homing missiles: they hold about 1.3x the speed of the car they're after
+   (so a burst of speed or a warp gets you away), turn only so hard (break
+   inside their circle and they overshoot), lose the car if it slips too far
+   off their nose, and burn out after a few seconds. */
+const MSL = { mul: 1.3, min: 30, acc: 14, drag: 40, turn: 1.5, gimbal: 1.05, fuel: 5.5, fuse: 2.4, radius: 5 };
 const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
 const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
@@ -469,6 +474,197 @@ export class Police {
     this.g.audio && this.g.audio.cannon(x, z);
   }
 
+  // ── homing missiles ─────────────────────────────────────────────────────
+  /* Off the launch rails: helicopter pods, under a jet's wing. */
+  missileFrom(u) {
+    const y = u.y || 0, fx = Math.sin(u.yaw), fz = Math.cos(u.yaw), lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw);
+    const side = this.podSide = -(this.podSide || 1);
+    if (u.role === "jet") return { x: u.x + lx * side * 2.4, y: y - 0.8, z: u.z + lz * side * 2.4 };
+    if (AIR_ROLES.has(u.role)) return { x: u.x + fx * 1.2 + lx * side * 1.7, y: y - 0.9, z: u.z + fz * 1.2 + lz * side * 1.7 };
+    return { x: u.x, y: y + (u.hgt || 2) + 0.5, z: u.z };
+  }
+  /* Fire one at a car (tgt: its network id; 0 = the player, single player).
+     aim: where the car is now, to point the missile at it off the rail. */
+  missile(u, tgt, dmg, aim) {
+    const o = this.missileFrom(u);
+    let dx = Math.sin(u.yaw), dy = -0.15, dz = Math.cos(u.yaw);
+    if (aim) { dx = aim.x - o.x; dy = (aim.y || 0) + 0.7 - o.y; dz = aim.z - o.z; }
+    const n = Math.hypot(dx, dy, dz) || 1;
+    const d = { id: (Math.random() * 1e9) | 0, x: o.x, y: o.y, z: o.z, dx: dx / n, dy: dy / n, dz: dz / n,
+      v: Math.max(MSL.min, Math.hypot(u.vx || 0, u.vz || 0)), tgt: tgt || 0, dmg };
+    this.addMissile(d);
+    if (this.net) this.net("m", d);
+  }
+  addMissile(d) {
+    this.shots.push(Object.assign({ kind: "missile", age: 0, lost: false }, d));
+    const fx = this.g.fx;
+    fx.muzzle(d.x, d.y, d.z);
+    fx.smokePuff(d.x, d.y, d.z, 2, { s0: 0.6, s1: 3, life: 1.2, c: 0.35, a: 0.45, spread: 0.6, vy: 0.6 });
+    this.g.audio && this.g.audio.whoosh && this.g.audio.whoosh(d.x, d.z, 1);
+  }
+  /* The car a missile is after, as this machine sees it. */
+  missileTarget(s, p) { return this.whereFn ? this.whereFn(s.tgt) : p; }
+  missileStep(s, dt, p) {
+    const fx = this.g.fx, city = this.g.city;
+    s.age += dt;
+    if (s.age > MSL.fuel) {
+      // burnt out: it blows itself up in the air, harmlessly
+      fx.explosion(s.x, s.y, s.z, 0.25);
+      this.g.audio && this.g.audio.explode(s.x, s.z, 0.2);
+      return false;
+    }
+    const T = this.missileTarget(s, p);
+    let want = s.v;
+    if (T && !s.lost) {
+      const tvx = T.vx || 0, tvz = T.vz || 0;
+      want = Math.max(MSL.min, Math.hypot(tvx, tvz) * MSL.mul);
+      const ex = T.x - s.x, ey = (T.y || 0) + 0.7 - s.y, ez = T.z - s.z, d = Math.hypot(ex, ey, ez) || 1;
+      // a little lead: where the car will be
+      const lead = Math.min(1.2, d / Math.max(10, s.v)) * 0.6;
+      let ax = ex + tvx * lead, ay = ey, az = ez + tvz * lead;
+      const an = Math.hypot(ax, ay, az) || 1; ax /= an; ay /= an; az /= an;
+      const ang = Math.acos(clamp(s.dx * ax + s.dy * ay + s.dz * az, -1, 1));
+      if (ang > MSL.gimbal && s.age > 0.35) s.lost = true;          // the car slipped off its nose: it flies on blind
+      else if (ang > 1e-4) {
+        const k = Math.min(1, MSL.turn * dt / ang);
+        s.dx += (ax - s.dx) * k; s.dy += (ay - s.dy) * k; s.dz += (az - s.dz) * k;
+        const m = Math.hypot(s.dx, s.dy, s.dz) || 1; s.dx /= m; s.dy /= m; s.dz /= m;
+      }
+      s.d = d;
+    }
+    // the motor holds it a little faster than the car; a fast launch bleeds off
+    s.v += clamp(want - s.v, -MSL.drag * dt, MSL.acc * dt);
+    const ox = s.x, oy = s.y, oz = s.z;
+    s.x += s.dx * s.v * dt; s.y += s.dy * s.v * dt; s.z += s.dz * s.v * dt;
+    // flame and a hot point; the smoke it leaves stays where it was laid
+    fx.rib.add([{ x: s.x - s.dx * 3, y: s.y - s.dy * 3, z: s.z - s.dz * 3, a: 0.15, w: 0.4 }, { x: s.x, y: s.y, z: s.z, a: 1, w: 1 }], 0.32, 4, 2.2, 0.8, 1);
+    fx.glow.add({ x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 1.7, s1: 1.4, r: 4, g: 2.4, b: 1, a: 1, shape: 0 });
+    if (Math.random() < 0.8) fx.smokePuff(ox, oy, oz, 1, { s0: 0.4, s1: 2.6, life: 1.6, c: 0.42, a: 0.3, spread: 0.12, vy: 0.3 });
+    // proximity fuse -- decided by the machine in charge of that car; everyone else hears about it
+    if (T && !s.lost && (this.ownsFn ? this.ownsFn(s.tgt) : true)) {
+      const sx = s.x - ox, sy = s.y - oy, sz = s.z - oz, L2 = sx * sx + sy * sy + sz * sz || 1;
+      const ty = (T.y || 0) + 0.7, k = clamp(((T.x - ox) * sx + (ty - oy) * sy + (T.z - oz) * sz) / L2, 0, 1);
+      const cx = ox + sx * k, cy = oy + sy * k, cz = oz + sz * k;
+      if (Math.hypot(T.x - cx, ty - cy, T.z - cz) < MSL.fuse) { this.missileBoom(s, cx, cy, cz, p, true); return false; }
+    }
+    // buildings and the street stop it
+    const gy = city.surfaceAt(s.x, s.z, s.y + 1);
+    let hit = s.y < gy + 0.15;
+    if (!hit) for (const b of city.walls(s.x, s.z, 0.3, _walls)) if (s.y < (b.h ?? 99) && s.y > (b.base || 0) - 0.5) { hit = true; break; }
+    if (hit) { this.missileBoom(s, s.x, Math.max(s.y, gy), s.z, p, false); return false; }
+    // the driver it's after gets the warning
+    if (T && !s.lost && (this.meFn ? this.meFn(s.tgt) : true)) {
+      if (!this.incoming || s.d < this.incoming.d) this.incoming = { d: s.d, x: s.x, z: s.z, T };
+      if (!s.heard && s.d / Math.max(1, s.v) < 1.1) { s.heard = true; this.g.audio && this.g.audio.incoming && this.g.audio.incoming(s.x, s.z, s.d / s.v); }
+    }
+    return true;
+  }
+  missileBoom(s, x, y, z, p, tell) {
+    this.g.fx.explosion(x, y, z, 0.85);
+    this.g.audio && this.g.audio.explode(x, z, 0.8);
+    this.blast(x, z, MSL.radius, s.dmg, p, y);
+    if (tell && this.net) this.net("mx", { id: s.id, x, y, z });
+  }
+  /* Someone is locking on to me (by: who; s 0 none, 1 locking, 2 locked). */
+  recvLock(by, s, name, w) {
+    const m = this.locks || (this.locks = new Map());
+    if (!s) m.delete(by); else m.set(by, { s, name: name || "", w: w || "MISSILE", at: performance.now() / 1000 });
+  }
+  /* An AI unit's lock on the car it's after: tell that car's driver. */
+  lockAlert(u, s) {
+    const now = performance.now() / 1000;
+    if (u.lkS === s && (!s || now - u.lkAt < 0.7)) return;
+    u.lkS = s; u.lkAt = now;
+    const by = "u" + (u.nid || u.id);
+    if (this.g.lockWarn) this.g.lockWarn(by, s, u.def.name, "MISSILE"); else this.recvLock(by, s, u.def.name, "MISSILE");
+  }
+  /* The warning on the driver's screen, and the tones. */
+  alertStep(dt) {
+    const el = this.warnEl || (this.warnEl = typeof document !== "undefined" && document.getElementById("mslWarn"));
+    const now = performance.now() / 1000;
+    let lock = 0, name = "", w = "MISSILE";
+    if (this.locks) for (const [k, L] of this.locks) {
+      if (now - L.at > 1.6) { this.locks.delete(k); continue; }
+      if (L.s > lock) { lock = L.s; name = L.name; w = L.w; }
+    }
+    const inc = this.incoming, st = inc ? 3 : lock, A = this.g.audio;
+    // tones: a slow pip while it locks, a warble once it has you, frantic with one in the air
+    this.wbT = (this.wbT || 0) - dt;
+    if (st && this.wbT <= 0 && A && A.beep) {
+      if (st === 3) { this.wbHi = !this.wbHi; A.beep(this.wbHi ? 1500 : 1150, 0.05, 0.35); this.wbT = lerp(0.08, 0.3, clamp(inc.d / 160, 0, 1)); }
+      else if (st === 2) { A.beep(1250, 0.09, 0.25); this.wbT = 0.13; }
+      else { A.beep(880, 0.07, 0.22); this.wbT = 0.5; }
+    }
+    if (!st) this.wbT = 0;
+    if (!el) return;
+    const key = st + "|" + name + "|" + w + "|" + (inc ? Math.round(inc.d / 5) : 0);
+    if (key !== this.warnKey) {
+      this.warnKey = key;
+      el.className = st ? "on s" + st : "";
+      el.querySelector("b").textContent = st === 3 ? "MISSILE INCOMING" : st === 2 ? w + " LOCK" : st === 1 ? "LOCKING ON" : "";
+      el.querySelector("span").textContent = st === 3 ? Math.round(inc.d) + " M" : name.toUpperCase();
+    }
+    if (inc) {
+      // which way it's coming from, against the way the car is pointing (up = ahead)
+      const T = inc.T, a = wrapAngle(Math.atan2(inc.x - T.x, inc.z - T.z) - (T.yaw || 0));
+      el.querySelector("i").style.transform = "rotate(" + (-a).toFixed(3) + "rad)";
+    }
+  }
+  /* Nothing solid between two points (buildings). */
+  sight3(ax, ay, az, bx, by, bz) {
+    const city = this.g.city, dx = bx - ax, dy = by - ay, dz = bz - az, n = Math.max(2, Math.ceil(Math.hypot(dx, dz) / 2));
+    for (let i = 1; i < n; i++) {
+      const t = i / n, y = ay + dy * t;
+      for (const b of city.walls(ax + dx * t, az + dz * t, 0.2, _walls)) if (y < (b.h ?? 99) && y > (b.base || 0) - 0.5) return false;
+    }
+    return true;
+  }
+
+  // ── cops getting each other back on the road ──────────────────────────────
+  /* A wrecked car that has landed gets a helper: the nearest unit that
+     isn't busy on the car. It pulls up alongside and, a few seconds
+     later, the wreck is back on its wheels. */
+  reviveStep(dt) {
+    for (const w of this.units) {
+      if (!w.wreck || w.gone || w.puppet || w.local || w.parked || AIR_ROLES.has(w.role) || w.y > 0.05) continue;
+      let m = w.medic && !w.medic.gone && !w.medic.wreck && w.medic.medicFor === w ? w.medic : null;
+      w.helpT = (w.helpT || 0) + dt;
+      if (!m && w.helpT < 20) {
+        let bd = 140;
+        for (const u of this.units) {
+          if (u === w || u.gone || u.wreck || u.parked || u.local || u.puppet || u.medicFor || AIR_ROLES.has(u.role) || u.role === "artillery" || !(u.dist > 30)) continue;
+          const d = Math.hypot(u.x - w.x, u.z - w.z);
+          if (d < bd) { bd = d; m = u; }
+        }
+        if (m) { w.medic = m; m.medicFor = w; }
+      }
+      if (!m) continue;
+      if (w.helpT > 20 || m.dist < 16) { m.medicFor = null; w.medic = null; continue; }   // the car is right there: back to the chase
+      w.wreck = Math.max(w.wreck, 3);                         // keeps burning while help is on the way
+      if (Math.hypot(m.x - w.x, m.z - w.z) < 11 && Math.hypot(m.vx, m.vz) < 4) {
+        w.revT = (w.revT || 0) + dt;
+        if (Math.random() < dt * 14) this.g.fx.spark(w.x + (Math.random() - 0.5) * 2, 0.7, w.z + (Math.random() - 0.5) * 2, 3, null, [0.5, 0.8, 1]);
+        if (w.revT > 2.5) this.reviveUnit(w);
+      }
+    }
+  }
+  reviveUnit(w) {
+    if (w.medic) w.medic.medicFor = null;
+    w.medic = null; w.wreck = 0; w.revT = 0; w.helpT = 0;
+    w.hp = w.def.hp * 0.5;
+    w.mat.userData.dead = false;
+    if (w.mat.userData.live) w.mat.userData.live.value = 1;
+    w.mat.color.setRGB(1, 1, 1);
+    w.lights = POLICE_LIGHTS.has(w.type);
+    w.tumble = null; w.roll = 0; w.pitchV = 0; w.recoil = 0; w.mode = "chase";
+    w.vx = 0; w.vz = 0; w.vy = 3; w.y = Math.max(w.y, 0.1); w.air = true;       // a hop back onto its wheels
+    w.obj.rotation.set(0, w.yaw, 0);
+    const fx = this.g.fx;
+    fx.spark(w.x, 0.8, w.z, 18, null, [0.5, 0.8, 1]);
+    fx.smokePuff(w.x, 0.6, w.z, 3, { s0: 0.8, s1: 3.5, life: 1.4, c: 0.4, a: 0.35, spread: 1, vy: 1 });
+    this.g.audio && this.g.audio.crash && this.g.audio.crash(0.35, w.x, w.z);
+  }
+
   // ── the frame ─────────────────────────────────────────────────────────────
   update(dt, cdt, p, stars) {
     this.record(p, dt);
@@ -517,6 +713,7 @@ export class Police {
       }
       if (!u.wreck && u.hp <= 0) this.takedown(u);
     }
+    this.reviveStep(cdt);
     this.units = this.units.filter(u => !u.gone);
     this.separate();
     this.aimStep(cdt);
@@ -709,6 +906,8 @@ export class Police {
       const d = Math.max(0.1, Math.hypot(u.x - p.x, u.z - p.z));
       T = { x: u.x + (u.x - p.x) / d * 20, z: u.z + (u.z - p.z) / d * 20, recoil: true };
     }
+    if (u.medicFor && (u.medicFor.gone || !u.medicFor.wreck)) u.medicFor = null;
+    if (!T && u.medicFor) T = { x: u.medicFor.x, z: u.medicFor.z, rev: true };
     if (!T) T = this.target(u, p);
     // The player off the road -- tucked in an alley, a plaza, a gap between
     // buildings: drive to the street opening that looks in on them, then
@@ -717,7 +916,11 @@ export class Police {
     if (offRoad) {
       const dDirect = Math.hypot(T.x - u.x, T.z - u.z);
       if (dDirect < 70 && this.losClear(u.x, u.z, T.x, T.z)) offRoad = false;
-      else RT = this.entryTo(T) || T;
+      else if (T.rev) {
+        // a wreck thrown off the street: the nearest bit of road beside it
+        const dx = Math.abs(T.x - city.roadLine(T.x)), dz = Math.abs(T.z - city.roadLine(T.z));
+        RT = dx < dz ? { x: city.roadLine(T.x), z: T.z } : { x: T.x, z: city.roadLine(T.z) };
+      } else RT = this.entryTo(T) || T;
     }
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
     let aimX, aimZ;
@@ -783,20 +986,24 @@ export class Police {
     if (turnAhead) { const turnV = 17, brakeD = Math.max(0, (vf * vf - turnV * turnV) / (2 * 18)) + 6; if (wpDist < brakeD) targetV = turnV; }
     if (Math.abs(err) > 1.2) targetV = Math.min(targetV, 12);
     if (keepBack && u.dist < keepBack) targetV = u.dist < keepBack * 0.7 ? -6 : 4;
-    // a unit that has fallen well behind pushes harder to close the gap
-    if (u.dist > 60 && !keepBack && !T.cut) targetV *= 1.3;
+    // out of position -- the car isn't just ahead of it or right on it: a
+    // burst of speed to get back into the chase
+    const offA = Math.abs(wrapAngle(Math.atan2(p.x - u.x, p.z - u.z) - u.yaw));
+    u.catchUp = !keepBack && !T.cut && !T.box && !T.rev && !T.ramp && !T.recoil && u.dist > 10 && !(offA < 0.6 && u.dist < 45);
+    if (u.catchUp) targetV *= 1.4;
     const psp = Math.hypot(p.vx, p.vz);
     // brake in time to arrive at the player's speed rather than plough through
     const arrive = psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 5));
     if (T.box) targetV = Math.min(top, Math.max(1.5, dT * 2.2), psp + Math.sqrt(2 * 16 * Math.max(0, u.dist - 3)) + 1.2);   // ease in all the way to the car and lean on it, gently
     else if (T.cut) targetV = dT < 10 ? 0 : Math.min(top, Math.sqrt(2 * 18 * Math.max(0, dT - 4)) + 2);
+    else if (T.rev) targetV = Math.min(top, Math.max(0, (dT - 5) * 1.8));
     else if (T.lunge) targetV = Math.max(top, 58) * 1.3;
     else if (T.block) targetV = Math.min(Math.max(top, 58) * 1.3, Math.sqrt(2 * 40 * Math.max(0, dT - 1.5)));
     else if (u.dist < 30 && psp > 15 && Math.abs(err) < 0.4) targetV = top * 1.05;   // ram a moving car
     else targetV = Math.min(targetV, arrive * 1.15);
     // ahead of the player on their road and facing them: stop across it
     const ahead = ((u.x - p.x) * p.vx + (u.z - p.z) * p.vz) > 0;
-    if (!T.lunge && !T.cut && !T.block && !T.ramp && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
+    if (!T.lunge && !T.cut && !T.block && !T.ramp && !T.rev && ahead && u.dist < 60 && psp > 10 && ((u.vx * (p.x - u.x) + u.vz * (p.z - u.z)) > 0) && (sameZ || sameX)) targetV = Math.min(targetV, Math.max(0, (u.dist - 14) * 0.9));
     if (T.box && dT < 14 && Math.abs(err) > 1.7) {
       // the spot is behind: back into it rather than drive a lap to turn round
       targetV = -Math.min(7, dT * 1.6);
@@ -813,7 +1020,8 @@ export class Police {
     if (T.recoil) targetV = Math.min(targetV, 5);
     if (u.air) targetV = vf;                                     // nothing to push against in the air
     const commit = T.lunge || T.block || T.ramp;
-    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * (commit ? LUNGE_ACC : 1) * dt);
+    if (vf < targetV) vf = Math.min(targetV, vf + def.accel * 1.3 * (commit ? LUNGE_ACC : u.catchUp ? 1.7 : 1) * dt);
+    if (!u.local && !u.puppet) u.boosting = u.catchUp && vf > 18;
     else vf = Math.max(targetV, vf - (T.block ? 45 : 22) * dt);
     // yaw and grip, like the player's car but simpler
     const yawMax = lerp(2.2, 1.15, smooth(10, 50, sp)) * smooth(0, 6, sp);
@@ -954,11 +1162,20 @@ export class Police {
     u.tilt = { x: clamp((u.vx * Math.sin(u.yaw) + u.vz * Math.cos(u.yaw)) * 0.012, -0.3, 0.3), z: clamp(-(u.vx * Math.cos(u.yaw) - u.vz * Math.sin(u.yaw)) * 0.01, -0.3, 0.3) };
     // searchlight on the player
     u.spot = { x: damp(u.spot ? u.spot.x : p.x, p.x, 3, dt), z: damp(u.spot ? u.spot.z : p.z, p.z, 3, dt) };
-    if ((u.def.guns || u.def.rockets) && !u.retreat) {
+    if (u.def.rockets) {
+      // missiles need a lock first: the car held in its sights a second
+      u.fireT -= dt;
+      const seen = !u.retreat && u.dist < 150 && this.sight3(u.x, u.y - 1, u.z, p.x, (p.y || 0) + 0.8, p.z);
+      u.lockT = seen ? (u.lockT || 0) + dt : Math.max(0, (u.lockT || 0) - dt * 2);
+      const st = u.lockT >= 1.2 ? 2 : u.lockT > 0.05 ? 1 : 0;
+      this.lockAlert(u, st);
+      const tgt = this.ctxId === undefined ? 0 : this.ctxId;
+      if (st === 2 && u.fireT <= 0) { this.missile(u, tgt, 18, p); u.salvo = { t: 0.25, tgt }; u.fireT = 6; }
+      if (u.salvo && (u.salvo.t -= dt) <= 0) { this.missile(u, u.salvo.tgt, 18, p); u.salvo = null; }
+    } else if (u.def.guns && !u.retreat) {
       u.fireT -= dt;
       if (u.fireT <= 0 && u.dist < 90) {
-        if (u.def.rockets) { for (let k = 0; k < 2; k++) this.shell(p.x + p.vx * 1.2 + (this.r() - 0.5) * 6, p.z + p.vz * 1.2 + (this.r() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u); u.fireT = 4; }
-        else { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(u.x, u.z, 8); }); u.fireT = 3.2; }
+        { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(u.x, u.z, 8); }); u.fireT = 3.2; }
       }
     }
     this.pose(u, dt, sp);
@@ -1374,7 +1591,9 @@ export class Police {
 
   shotsStep(dt, cdt, p) {
     const fx = this.g.fx;
+    this.incoming = null;
     this.shots = this.shots.filter(s => {
+      if (s.kind === "missile") return this.missileStep(s, cdt, p);
       if (s.kind === "shell") {
         s.t -= cdt;
         if (s.t > 0) {
@@ -1432,6 +1651,7 @@ export class Police {
       if (s.y < 0) { fx.spark(s.x, 0.05, s.z, 2); return false; }
       return s.t > 0;
     });
+    this.alertStep(dt);
   }
   drawShell(s, fx) {
     const k = clamp(1 - s.t / s.T, 0, 1), P = this.shellAt(s, k, {}), o = s.o, T = s.trail;
@@ -1597,6 +1817,7 @@ export class Police {
       this.saveCtx(C);
     }
     this.g = real;
+    this.reviveStep(dt);
     this.units = this.units.filter(u => !u.gone);
     this.separate();
     this.aimStep(dt);
@@ -1619,6 +1840,10 @@ export class Police {
         this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: 0.8, dmg: d.dmg, color: d.color });
         const now = performance.now();
         if (!(this.lastBurst > now - 160)) { this.lastBurst = now; this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(d.x, d.z, 4); }
+      } else if (k === "m") this.addMissile(d);
+      else if (k === "mx") {
+        const s = this.shots.find(q => q.kind === "missile" && q.id === d.id);
+        if (s) { this.shots = this.shots.filter(q => q !== s); this.missileBoom(s, d.x, d.y, d.z, null, false); }
       } else if (k === "c") {
         this.cannonShot(d.x, d.y, d.z, d.tx, d.tz, d.dmg, d.radius);
       } else if (k === "r") {
@@ -1636,6 +1861,8 @@ export class Police {
     this.aims = [];
     this.atkSaid = false; this.atkT = 0; this.bonusT = 0;
     this.shots = [];
+    if (this.locks) this.locks.clear();
+    this.incoming = null; this.alertStep(0);
     this.g.city.clearDynamic(d => !!d.rb);
     this.roadblocks = [];
   }

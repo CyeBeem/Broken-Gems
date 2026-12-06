@@ -51,9 +51,9 @@ export const VEH = {
   howitzer:     { cls: "car",  q: "heavyShell", e: "deploy",     blurb: "Long-range shell from blocks away. Deploy to fire faster." },
   heli:         { cls: "air",  q: "searchlight", e: "spikesAir", blurb: "Eye in the sky. Lights a car up for the whole force." },
   heavyheli:    { cls: "air",  q: "chaingun",   e: "searchlight", blurb: "Slow, armoured, with a chain gun under the nose." },
-  attackheli:   { cls: "air",  q: "rockets",    e: "searchlight", blurb: "Rocket pods. Two at a time, where they're going." },
+  attackheli:   { cls: "air",  q: "rockets",    e: "searchlight", blurb: "Lock on, then two homing missiles off the pods." },
   drone:        { cls: "drone", q: "taser",     e: "emp",        blurb: "Tiny, quick, low. Zaps cars and drains their energy." },
-  jet:          { cls: "jet",  q: "strafe",     e: "bombs",      blurb: "Can't slow down. Strafing runs and bomb sticks." },
+  jet:          { cls: "jet",  q: "strafe",     e: "bombs",      blurb: "Fastest thing in the sky. Strafing runs; lock on for a missile, or lay a bomb stick." },
   gunship:      { cls: "gunship", q: "gun105",  e: "gun25",      blurb: "Circles high above. You look straight down the barrels." },
   hovercruiser: { cls: "hover", q: "hoverDash", e: "nitro",      blurb: "No tyres to burst. Slides everywhere, dodges sideways." },
   hovertank:    { cls: "hover", q: "maingun",   e: "hoverDash",  blurb: "A main gun on a cushion of air." },
@@ -84,12 +84,12 @@ export const ABIL = {
   chaingun:    { name: "CHAIN GUN", cd: 3.2, range: 95, desc: "Long burst at the locked car" },
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 100, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 120, desc: "One heavy shell, telegraphed" },
-  rockets:     { name: "ROCKETS", cd: 4, range: 125, desc: "Two rockets where they're going" },
+  rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
   salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
   deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace and reload twice as fast (toggle)" },
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
-  bombs:       { name: "BOMBS", cd: 8, range: 320, desc: "Six bombs on your path, or on a locked car" },
+  bombs:       { name: "MISSILE", cd: 8, range: 320, desc: "Locked on: a homing missile. No lock: six bombs on your path" },
   gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
   gun25:       { name: "25 MM", cd: 0.9, desc: "Burst on the reticle" },
   hoverDash:   { name: "SIDE DASH", cd: 3, desc: "Dash the way you're steering" },
@@ -178,12 +178,12 @@ export class Pilot {
     this.sync(0);
     return true;
   }
-  destroy() { if (this.u && !this.u.gone) this.M.police.despawn(this.u); this.u = null; }
+  destroy() { this.lockSend(0, 0); if (this.u && !this.u.gone) this.M.police.despawn(this.u); this.u = null; }
 
   /* ── per fixed step ───────────────────────────────────────────────────── */
   step(dt, I) {
     if (this.timers.length) this.timers = this.timers.filter(T => (T.t -= dt) > 0 || (T.fn(), false));
-    if (this.dead || !this.u) return;
+    if (this.dead || !this.u) { this.lockSend(0, 0); return; }
     this.steerNow = I.steer;
     for (const k in this.fx) { this.fx[k] -= dt; if (this.fx[k] <= 0) { delete this.fx[k]; this.endFx(k); } }
     this.cd.q = Math.max(0, this.cd.q - dt * this.reloadMul("q"));
@@ -192,7 +192,7 @@ export class Pilot {
     this.sinceBoost += dt;
     if (this.sinceBoost > 1.5) this.energy = Math.min(100, this.energy + 14 * dt);
     this.lock = this.findLock();
-    if (this.lockNeed) this.seekStep(dt);
+    if (this.lockNeed) { this.seekStep(dt); const S = this.seek; this.lockSend(S ? (S.t >= S.need ? 2 : 1) : 0, S ? S.nid : 0); }
     // abilities
     if (I.tapQ) this.use("q");
     if (I.tapE) this.use("e");
@@ -569,8 +569,11 @@ export class Pilot {
       }
       case "rockets": {
         if (!need(A.range)) return false;
-        for (let k = 0; k < 2; k++) P.shell(L.x + L.vx * 1.2 + (Math.random() - 0.5) * 6, L.z + L.vz * 1.2 + (Math.random() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u);
-        M.audio.whoosh(s.x, s.z, 1); return true;
+        // two homing missiles, one off each pod, a beat apart
+        const nid = L.nid;
+        P.missile(u, nid, 18, L);
+        this.later(0.25, () => { if (!this.dead && this.u) P.missile(this.u, nid, 18, M.racerByNid(nid)); });
+        return true;
       }
       case "salvo": {
         if (!need(A.range)) return false;
@@ -583,13 +586,13 @@ export class Pilot {
         M.audio.cannon(s.x, s.z, true); return true;
       }
       case "bombs": {
+        // locked on: a homing missile off the wing
+        if (L) { P.missile(u, L.nid, 28, L); return true; }
         const V = Math.hypot(s.vx, s.vz), h = Math.max(0, s.y - 0);
         const fall = Math.sqrt(2 * h / 22);                                    // time for a bomb to fall from here
         for (let k = 0; k < 6; k++) {
           const d = fall + k * 0.08;
-          // locked on: they steer onto the car (where it will be); otherwise a stick along the path
-          if (L) P.shell(L.x + L.vx * d + (Math.random() - 0.5) * 5, L.z + L.vz * d + (Math.random() - 0.5) * 5, d, 6, 24, u);
-          else P.shell(s.x + s.vx * d + lx * (Math.random() - 0.5) * 4, s.z + s.vz * d + lz * (Math.random() - 0.5) * 4, d, 6, 24, u);
+          P.shell(s.x + s.vx * d + lx * (Math.random() - 0.5) * 4, s.z + s.vz * d + lz * (Math.random() - 0.5) * 4, d, 6, 24, u);
         }
         M.audio.whoosh(s.x, s.z, 1); return V > 0;
       }
@@ -686,6 +689,15 @@ export class Pilot {
     if (S.t >= S.need) { if (!S.done) { S.done = true; M.audio.beep && M.audio.beep(1760, 0.22, 0.4); } return; }
     S.beepT -= dt;
     if (S.beepT <= 0) { S.beepT = lerp(0.3, 0.07, S.t / S.need); M.audio.beep && M.audio.beep(1150, 0.045, 0.3); }
+  }
+  /* Let the driver I'm locking on to know (s: 0 none, 1 locking, 2 locked),
+     refreshed while it lasts. */
+  lockSend(s, nid) {
+    const L = this.lkSent || (this.lkSent = { s: 0, nid: 0, at: 0 }), now = this.M.now();
+    if (L.s && L.nid && (L.nid !== nid || !s)) this.M.emit("lk", { to: L.nid, by: this.M.nid, s: 0 });
+    if (s === L.s && nid === L.nid && (!s || now - L.at < 0.7)) return;
+    L.s = s; L.nid = nid; L.at = now;
+    if (s && nid) this.M.emit("lk", { to: nid, by: this.M.nid, s, name: this.def.name, w: this.cls === "car" ? "ARTILLERY" : "MISSILE" });
   }
   /* The car I'm locked on to (and still have in sight), if any. */
   lockedOn() {

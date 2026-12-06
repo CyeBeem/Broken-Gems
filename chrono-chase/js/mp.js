@@ -464,6 +464,10 @@ export class MP {
     K.fx.skids.clear();
     P_.net = (k, d) => this.emit(k, d);
     P_.targetsFn = () => this.targets();
+    // homing missiles: where their car is, who decides a hit, who gets the warning
+    P_.whereFn = n => { const E = this.game && this.game.byNid.get(n); return E && E.team === "racer" && E.status === ST.FREE ? this.racerState(E) : null; };
+    P_.ownsFn = n => (n === this.myNid && this.game.myTeam === "racer") || this.bots.some(B => B.E.nid === n);
+    P_.meFn = n => n === this.myNid && this.game.myTeam === "racer" && this.game.me.status === ST.FREE;
     P_.noBuildingDamage = this.role !== "host";
     Object.assign(P_, { spawnT: 1.5, rbT: 30, jetT: 25, stationT: 6, gunshipT: 10, bonusT: 0, atkT: 0, atkSaid: false, hist: [], histT: 0 });
     Object.assign(G, { stars: 1, heat: starHeat(1), mult: 1 + SCORE.starMul, wantRoadblock: false, bustImmune: 0, camping: false, predictable: false,
@@ -507,7 +511,7 @@ export class MP {
     this.destroyPreview();
     this.pilot = null; this.deadUnit = null; this.copState = null;
     this.unlockMouse(); this.mouseQ = false;
-    P_.clear(); P_.net = null; P_.targetsFn = null; P_.noBuildingDamage = false;
+    P_.clear(); P_.net = null; P_.targetsFn = null; P_.whereFn = P_.ownsFn = P_.meFn = null; P_.noBuildingDamage = false;
     for (const C of this.cars.values()) this.dropView(C);
     for (const B of this.bots) this.dropView(B);
     if (this.self) { this.dropView(this.self); this.self = null; }
@@ -649,6 +653,7 @@ export class MP {
         mp.emit("fx", { to: E.nid, kind: "zap", d: { dmg: n, t: 0.25 } });
       };
       g.knock = mine ? G.knock : () => {};
+      g.lockWarn = (by, s, name, w) => { if (mine) G.police.recvLock(by, s, name, w); else if (!bot) mp.emit("lk", { to: E.nid, by, s, name, w }); };
       C.g = g; C.mine = mine; C.bot = bot;
       this.ctxs.set(E.nid, C);
     }
@@ -819,7 +824,8 @@ export class MP {
     const g = this.game, G = this.G, K = this.K, P_ = G.police, d = e.d || {}, host = this.role === "host";
     if (!g) return;
     switch (e.k) {
-      case "w": case "s": case "b": case "c": case "r": P_.remoteShot(e.k, d); break;
+      case "w": case "s": case "b": case "c": case "r": case "m": case "mx": P_.remoteShot(e.k, d); break;
+      case "lk": if (d.to === this.myNid && g.myTeam === "racer") P_.recvLock(d.by, d.s, d.name, d.w); break;
       case "dyn":
         for (const a of d.add || []) {
           if (K.city.dynamic.some(x => x.id === a.id)) continue;
@@ -1423,6 +1429,7 @@ export class MP {
     if (!type) return;
     const wreck = !!(r.flags & F.WRECK);
     let u = this.puppets.get(r.nid);
+    if (u && !u.gone && u.type === type && u.wreck && !wreck) P_.reviveUnit(u);      // another cop got it going again
     if (u && (u.gone || u.type !== type || (u.wreck && !wreck))) {
       if (!u.gone) { u.nid = -1; if (!u.wreck) P_.despawn(u); }
       this.puppets.delete(r.nid); u = null;
