@@ -84,10 +84,10 @@ export const ABIL = {
   roadblock:   { name: "ROADBLOCK", cd: 24, desc: "Lay a roadblock across the street" },
   stealth:     { name: "STEALTH", cd: 14, desc: "Eight seconds unseen" },
   hop:         { name: "HOP", cd: 3.5, desc: "Jump" },
-  mg:          { name: "MACHINE GUN", cd: 1.2, range: 140, desc: "Mark a spot, then it keeps firing there until you press again" },
-  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 150, desc: "Mark a spot, then it keeps firing there until you press again" },
-  autocannon:  { name: "AUTOCANNON", cd: 4, range: 100, desc: "Three cannon rounds" },
-  maingun:     { name: "MAIN GUN", cd: 5.5, range: 120, desc: "One heavy shell, telegraphed" },
+  mg:          { name: "MACHINE GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot, then it keeps firing there until you press again" },
+  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot, then it keeps firing there until you press again" },
+  autocannon:  { name: "AUTOCANNON", cd: 4, range: 700, los: true, desc: "Three cannon rounds" },
+  maingun:     { name: "MAIN GUN", cd: 5.5, range: 700, los: true, desc: "One heavy shell, telegraphed" },
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
   salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
@@ -226,9 +226,9 @@ export class Pilot {
   /* Top speed against the getaway car being chased (the one locked on to,
      or the nearest): anywhere out of reach -- off to the side, ahead, or a
      long way back -- always quicker than it is going, so you can catch up;
-     tucked in within about a building's length behind it, a touch slower
-     than it, so you have to out-drive it for the last bit. Blended by
-     distance and eased in over a second or so: never a jump. */
+     within about a building's length of it, the vehicle's own top speed
+     (never less). Blended by distance and eased in over a second or so:
+     never a jump. */
   chaseMax(dt, base) {
     const s = this.s, M = this.M;
     let T = this.seek && M.racerByNid ? M.racerByNid(this.seek.nid) : null;
@@ -237,7 +237,6 @@ export class Pilot {
     if (T) {
       const vR = Math.hypot(T.vx || 0, T.vz || 0), d = Math.hypot(T.x - s.x, T.z - s.z);
       const fast = Math.max(base, vR * 1.2 + 6);
-      const behind = vR > 3 && ((s.x - T.x) * T.vx + (s.z - T.z) * T.vz) < 0;
       if (this.cls === "car" && (FRONT.has(this.v.q) || FRONT.has(this.v.e)) && vR > 3) {
         // a blocker: quick past them from behind, able to hold station just
         // in front, its own pace once well clear ahead
@@ -245,12 +244,12 @@ export class Pilot {
         const hold = lerp(Math.max(base, vR * 1.05), base, smooth(30, 70, a));
         want = lerp(fast, hold, smooth(-6, 8, a));
       } else {
-        const near = behind ? Math.max(18, Math.min(base, vR * 0.95)) : base;
-        want = lerp(near, fast, smooth(15, 45, d));
+        // close in, it's back to its own top speed -- never below it
+        want = lerp(base, fast, smooth(15, 45, d));
       }
     }
     this.capV = this.capV == null ? want : damp(this.capV, want, 1.5, dt);
-    return this.capV;
+    return Math.max(base, this.capV);
   }
   reloadMul(k) { return this.deployed && k === "q" ? 2 : 1; }      // deployed artillery reloads twice as fast
 
@@ -261,7 +260,9 @@ export class Pilot {
     if (this.fx.nitro) Tc = Object.assign({}, T, { maxSpeed: T.maxSpeed * 1.32, accel: T.accel * 2.3 });
     if (this.fx.charge) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * 1.6, accel: Tc.accel * 4.5, yawRateLow: Tc.yawRateLow * 0.8, yawRateHigh: Tc.yawRateHigh * 0.8 });
     // keeping up with the getaway car (see chaseMax)
-    const mul = this.chaseMax(dt, T.maxSpeed) / T.maxSpeed;
+    // (a ram charge is never held back by it: closing in is the point)
+    let mul = this.chaseMax(dt, T.maxSpeed) / T.maxSpeed;
+    if (this.fx.charge) { mul = Math.max(1, mul); this.capV = Math.max(this.capV, T.maxSpeed); }
     if (Math.abs(mul - 1) > 0.01) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * mul, accel: Tc.accel * Math.max(1, 1 + (mul - 1) * 1.5) });
     const boost = I.boost && I.throttle > 0 && this.energy > 2 && !locked;
     if (boost) { this.energy -= 26 * dt; this.sinceBoost = 0; }
@@ -453,6 +454,8 @@ export class Pilot {
     const need = r => {
       if (seeker && !L) { this.denyWhy = this.seek ? "LOCKING ON..." : "NO LOCK"; return false; }
       if (!inRange(r) && !(seeker && this.seek && this.seek.borrowed)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
+      // guns reach a long way, but only down a clear line
+      if (A.los && !sight(M.city, s.x, s.y + (this.cls === "air" ? -0.5 : (u.hgt || 2)), s.z, L.x, (L.y || 0) + 0.8, L.z)) { this.denyWhy = "NO LINE OF SIGHT"; return false; }
       return true;
     };
     const grid = yaw => Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
@@ -607,7 +610,8 @@ export class Pilot {
         // the warning line walks out to the spot, then the gun holds fire
         // on it (gunStep) until the key is pressed again
         if (!need(A.range)) return false;
-        const k = this.v.q === id ? "q" : "e", lead = 0.7, ty = (L.y || 0) + 0.8;
+        // lead: the warning line's time plus the bullets' flight
+        const k = this.v.q === id ? "q" : "e", lead = 0.55 + Math.hypot(L.x - s.x, L.z - s.z) / 260, ty = (L.y || 0) + 0.8;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 0.55, (x, z) => {
           if (!this.dead && this.u === u) this.gunOn = { k, id, x, y: ty, z, acc: 1, snd: 0 };
         });
@@ -615,13 +619,13 @@ export class Pilot {
       }
       case "autocannon": {
         if (!need(A.range)) return false;
-        const tx = L.x + L.vx, tz = L.z + L.vz;
+        const lead = 0.75 + Math.hypot(L.x - s.x, L.z - s.z) / 120, tx = L.x + L.vx * lead, tz = L.z + L.vz * lead;
         P.warn(u, tx, tz, 0.75, (x, z) => { for (let k = 0; k < 3; k++) P.cannon(u, x + (Math.random() - 0.5) * 3, z + (Math.random() - 0.5) * 3, 9, 3.5); }, 3.5);
         return true;
       }
       case "maingun": {
         if (!need(A.range)) return false;
-        const d = Math.hypot(L.x - s.x, L.z - s.z), lead = (d / 120 + 1.0) * 0.8;
+        const d = Math.hypot(L.x - s.x, L.z - s.z), lead = 1.0 + d / 120;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 1.0, (x, z) => P.cannon(u, x, z, 34, 6), 6);
         return true;
       }

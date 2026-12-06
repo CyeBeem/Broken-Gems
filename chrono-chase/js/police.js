@@ -458,9 +458,12 @@ export class Police {
     const m = this.muzzleOf(u);
     const dx = tx - m.x, dz = tz - m.z, dy = ty - m.y, d = Math.hypot(dx, dy, dz) || 1;
     const sp = 260;
+    // long shots: tighter spread, so the burst still lands round the mark
+    spread *= Math.min(1, 120 / d);
     const vx = dx / d * sp + (this.r() - 0.5) * spread, vz = dz / d * sp + (this.r() - 0.5) * spread;
-    if (this.net) this.net("b", { x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, dmg, color, u: u.nid || 0 });
-    this.shots.push({ kind: "bullet", x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, t: Math.min(1.2, d / sp + 0.25), dmg, color, u: u.nid || 0 });
+    const t = Math.min(3.2, d / sp + 0.25);
+    if (this.net) this.net("b", { x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, dmg, color, u: u.nid || 0, t });
+    this.shots.push({ kind: "bullet", x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, t, dmg, color, u: u.nid || 0 });
     if (this.r() < 0.5) this.g.fx.muzzle(m.x, m.y, m.z);
   }
   /* A cannon round leaves the end of the barrel (turret height, out along
@@ -1650,11 +1653,17 @@ export class Police {
       const ox = s.x, oy = s.y, oz = s.z;
       s.x += s.vx * cdt; s.y += s.vy * cdt; s.z += s.vz * cdt;
       fx.tracer({ x: ox, y: oy, z: oz }, { x: s.x, y: s.y, z: s.z }, s.color);
+      // test the whole stretch it flew this step, not just where it ended
+      // up: at 260 m/s it moves further in a frame than a car is wide
+      const sx = s.x - ox, sz = s.z - oz, sl = sx * sx + sz * sz || 1;
       for (const T of this.hitTargets(p)) {
-        const q = T.p, dx = s.x - q.x, dz = s.z - q.z;
-        if (dx * dx + dz * dz < 2.2 && s.y < q.y + 2 && s.y > q.y - 0.5) { T.damage(s.dmg, "bullet", s.u); fx.spark(s.x, s.y, s.z, 4); return false; }
+        const q = T.p, k = clamp(((q.x - ox) * sx + (q.z - oz) * sz) / sl, 0, 1);
+        const hx = ox + sx * k, hy = oy + (s.y - oy) * k, hz = oz + sz * k, dx = hx - q.x, dz = hz - q.z;
+        if (dx * dx + dz * dz < 2.2 && hy < q.y + 2 && hy > q.y - 0.5) { T.damage(s.dmg, "bullet", s.u); fx.spark(hx, hy, hz, 4); return false; }
       }
       if (s.y < 0) { fx.spark(s.x, 0.05, s.z, 2); return false; }
+      // buildings stop them
+      for (const b of this.g.city.walls(s.x, s.z, 0.3, _walls)) if (s.y < (b.h ?? 99) && s.y > (b.base || 0) - 0.5) { fx.spark(s.x, s.y, s.z, 3); return false; }
       return s.t > 0;
     });
     this.alertStep(dt);
@@ -1856,7 +1865,7 @@ export class Police {
       if (k === "w") { const u = this.byNid(d.u); if (u) this.warn(u, d.tx, d.tz, d.time, () => {}, d.ring || 0); }
       else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u), d.o ? { x: d.o[0], y: d.o[1], z: d.o[2], k: d.o[3], vx: d.o[4], vz: d.o[5] } : null, d.sk || null);
       else if (k === "b") {
-        this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: 0.8, dmg: d.dmg, color: d.color, u: d.u || 0 });
+        this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: d.t || 0.8, dmg: d.dmg, color: d.color, u: d.u || 0 });
         const now = performance.now();
         if (!(this.lastBurst > now - 160)) { this.lastBurst = now; this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(d.x, d.z, 4); }
       } else if (k === "m") this.addMissile(d);
