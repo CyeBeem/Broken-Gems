@@ -54,7 +54,8 @@ export class Bot {
   /* Controls for this step. cops: [{x, z, vx, vz}] */
   think(dt, city, cops) {
     const c = this.car, ctl = this.ctl;
-    if (this.stalled > 0) { ctl.throttle = 0; ctl.brake = 0.5; ctl.boost = false; ctl.steer = 0; return ctl; }
+    if (this.stalled > 0) { ctl.throttle = 0; ctl.brake = 0.5; ctl.noReverse = true; ctl.boost = false; ctl.steer = 0; return ctl; }
+    ctl.noReverse = false;
     const N = this.plan(city, cops), J = N.J;
     const dJ = Math.hypot(J.x - c.x, J.z - c.z);
     const turning = N.k !== this.dir;

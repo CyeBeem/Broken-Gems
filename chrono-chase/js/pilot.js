@@ -16,6 +16,7 @@
 import { UNITS, CAR } from "./config.js";
 import { newCarState, stepCar } from "./player.js";
 import { clamp, damp, lerp, wrapAngle, smooth } from "./util.js";
+import { GUNSHIP_BANK } from "./police.js";
 
 export const GROUPS = [
   ["PATROL", ["cruiser", "hatchback", "suv", "moto", "interceptor", "unmarked", "highway", "van", "pickup"]],
@@ -103,7 +104,7 @@ export const CONTROLS = {
   air: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
   drone: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
   jet: "W/S throttle  ·  A/D bank  ·  SPACE climb  ·  SHIFT dive",
-  gunship: "W A S D move the aim  ·  SHIFT faster"
+  gunship: "MOUSE turn the view  ·  W A S D move the aim  ·  SHIFT faster  ·  WHEEL zoom"
 };
 
 /* Bars for the selection screen, 0..1. */
@@ -156,7 +157,7 @@ export class Pilot {
     this.T = this.cls === "car" || this.cls === "moto" || this.cls === "hover" ? tuning(this.type, u) : null;
     const s = this.s = newCarState(at.x, at.z, at.yaw);
     if (this.cls === "air" || this.cls === "drone") { s.y = at.y ?? (this.cls === "drone" ? 6 : 26); s.onGround = false; }
-    if (this.cls === "jet") { s.y = at.y ?? 140; s.onGround = false; this.V = 105; s.vx = Math.sin(at.yaw) * this.V; s.vz = Math.cos(at.yaw) * this.V; }
+    if (this.cls === "jet") { s.y = at.y ?? 80; s.onGround = false; this.V = 105; s.vx = Math.sin(at.yaw) * this.V; s.vz = Math.cos(at.yaw) * this.V; }
     if (this.cls === "gunship") { this.gc = { x: at.cx ?? at.x, z: at.cz ?? at.z }; this.orbit = 0; s.y = 95; }
     s.hover = this.cls === "hover";
     this.sync(0);
@@ -186,6 +187,7 @@ export class Pilot {
       default: this.driveStep(dt, I);
     }
     if (this.fx.harpoonLine) this.drawHarpoon();
+    if (this.drops) this.dropStep(dt);
     this.sync(dt);
   }
   reloadMul(k) { return this.deployed && k === "q" ? 2 : 1; }      // deployed artillery reloads twice as fast
@@ -198,7 +200,7 @@ export class Pilot {
     if (this.fx.ram) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * 1.12, accel: Tc.accel * 2.6, yawRateLow: Tc.yawRateLow * 0.8, yawRateHigh: Tc.yawRateHigh * 0.8 });
     const boost = I.boost && I.throttle > 0 && this.energy > 2 && !locked;
     if (boost) { this.energy -= 26 * dt; this.sinceBoost = 0; }
-    const ctl = { steer: locked ? 0 : I.steer, throttle: locked ? 0 : I.throttle, brake: locked ? 1 : I.brake, boost, rocket: false, hand: I.space || !!this.fx.jturn };
+    const ctl = { steer: locked ? 0 : I.steer, throttle: locked ? 0 : I.throttle, brake: locked ? 1 : I.brake, noReverse: !!locked, boost, rocket: false, hand: I.space || !!this.fx.jturn };
     const hit = stepCar(s, ctl, dt, this.M.city, Tc);
     if (locked) { s.vx *= Math.exp(-10 * dt); s.vz *= Math.exp(-10 * dt); s.yawRate *= Math.exp(-10 * dt); }
     if (hit > 12) {
@@ -257,7 +259,18 @@ export class Pilot {
     s.vy = damp(s.vy, climb * 42, 1.8, dt);
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
     s.vx = fx * this.V; s.vz = fz * this.V;
-    s.x += s.vx * dt; s.z += s.vz * dt; s.y = Math.min(420, s.y + s.vy * dt);
+    // a tower coming up in the next second and a half: the jet hauls itself
+    // up and over it (the street is still yours to hit)
+    let need = 0;
+    for (let k = 1; k <= 8; k++) {
+      const t = k * 0.2, x = s.x + s.vx * t, z = s.z + s.vz * t;
+      for (const b of city.walls(x, z, 6, _obs)) if (s.y > (b.base || 0) - 3) need = Math.max(need, (b.h + 6 - s.y) / t);
+    }
+    if (need > 0) {
+      s.vy = Math.max(s.vy, Math.min(75, need));
+      if (!(this.pullT > this.M.now() - 2.5)) { this.pullT = this.M.now(); this.M.say("PULL UP", "bad"); }
+    }
+    s.x += s.vx * dt; s.z += s.vz * dt; s.y = Math.min(220, s.y + s.vy * dt);
     s.onGround = false;
     this.tilt = { x: -Math.atan2(s.vy, this.V), z: clamp(-s.yawRate * 0.9, -1.1, 1.1) };
     // the ground and the towers win
@@ -270,20 +283,32 @@ export class Pilot {
   /* The gunship: you steer the point it circles, and look down at it. */
   gunshipStep(dt, I) {
     const s = this.s, c = this.gc, M = this.M;
+    // WASD moves the aim point, relative to the way the gunner is looking
     const yaw = M.camYaw ? M.camYaw() : 0;
     const fx = Math.sin(yaw), fz = Math.cos(yaw), lx = Math.cos(yaw), lz = -Math.sin(yaw);
-    const sp = I.boost ? 85 : 42, f = I.throttle - I.brake, l = I.steer;
+    const sp = I.boost ? 90 : 45, f = I.throttle - I.brake, l = I.steer;
     this.gv = this.gv || { x: 0, z: 0 };
-    this.gv.x = damp(this.gv.x, (fx * f + lx * l) * sp, 4, dt); this.gv.z = damp(this.gv.z, (fz * f + lz * l) * sp, 4, dt);
+    this.gv.x = damp(this.gv.x, (fx * f + lx * l) * sp, 5, dt); this.gv.z = damp(this.gv.z, (fz * f + lz * l) * sp, 5, dt);
     c.x += this.gv.x * dt; c.z += this.gv.z * dt;
-    this.orbit += dt * 0.2;
-    const R = 140;
-    const nx = c.x + Math.cos(this.orbit) * R, nz = c.z + Math.sin(this.orbit) * R;
+    this.M.ensureCity && this.M.ensureCity(c.x, c.z);
+    // the aircraft circles; the circle drifts over to wherever you're aiming
+    const oc = this.oc || (this.oc = { x: c.x, z: c.z });
+    const k = 1 - Math.exp(-0.45 * dt);
+    oc.x += (c.x - oc.x) * k; oc.z += (c.z - oc.z) * k;
+    this.orbit += dt * 0.18;
+    const R = 150;
+    const nx = oc.x + Math.cos(this.orbit) * R, nz = oc.z + Math.sin(this.orbit) * R;
     s.vx = (nx - s.x) / Math.max(dt, 1e-3); s.vz = (nz - s.z) / Math.max(dt, 1e-3); s.vy = 0;
     s.x = nx; s.z = nz; s.y = 95;
-    s.yaw = this.orbit + Math.PI;
+    s.yaw = Math.atan2(-Math.sin(this.orbit), Math.cos(this.orbit));
+    s.yawRate = -0.18;
     s.onGround = false;
-    this.tilt = { x: 0, z: -0.35 };
+    this.tilt = { x: 0, z: GUNSHIP_BANK };
+  }
+  /* The side guns, on the inside of the circle. */
+  gunPort() {
+    const s = this.s, lx = Math.cos(s.yaw), lz = -Math.sin(s.yaw);
+    return { x: s.x - lx * 3, y: s.y - 2.5, z: s.z - lz * 3 };
   }
 
   /* My vehicle against everyone else's (I only move myself: they do the same). */
@@ -368,10 +393,13 @@ export class Pilot {
         M.fx.spark(x, 0.3, z, 12); M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "spikesAir": {
-        const g = grid(s.yaw), x = s.x + s.vx * 0.6, z = s.z + s.vz * 0.6;
+        // dropped: it carries the helicopter's speed down to the road
+        const g = grid(s.yaw), h = Math.max(1, s.y - M.city.surfaceAt(s.x, s.z, s.y)), tf = Math.sqrt(2 * h / 22);
+        const x = s.x + s.vx * tf, z = s.z + s.vz * tf;
         if (!M.city.isRoad(x, z)) { this.denyWhy = "NOT OVER A ROAD"; return false; }
-        M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22);
-        M.fx.spark(x, 0.3, z, 10); return true;
+        this.drops = this.drops || [];
+        this.drops.push({ t: 0, tf, x0: s.x, y0: s.y - 1, z0: s.z, x, z, fn: () => { M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22); M.fx.spark(x, 0.3, z, 10); M.audio.crash(0.25, x, z); } });
+        M.audio.whoosh(s.x, s.z, 0.6); return true;
       }
       case "pit": {
         const dir = Math.abs(this.steerNow || 0) > 0.2 ? Math.sign(this.steerNow) : (L ? Math.sign((L.x - s.x) * lx + (L.z - s.z) * lz) || 1 : 1);
@@ -400,7 +428,8 @@ export class Pilot {
       case "taser": {
         if (!need(A.range)) return false;
         M.effect(L, "zap", { dmg: 5, t: 1.1 });
-        const pts = []; for (let i = 0; i <= 7; i++) { const t = i / 7; pts.push({ x: lerp(s.x, L.x, t) + (Math.random() - 0.5) * 0.6, y: lerp(s.y + 1, L.y + 0.8, t) + (Math.random() - 0.5) * 0.4, z: lerp(s.z, L.z, t) + (Math.random() - 0.5) * 0.6 }); }
+        const y0 = this.cls === "drone" || this.cls === "air" ? s.y - 0.4 : s.y + 1;
+        const pts = []; for (let i = 0; i <= 7; i++) { const t = i / 7; pts.push({ x: lerp(s.x, L.x, t) + (Math.random() - 0.5) * 0.6, y: lerp(y0, L.y + 0.8, t) + (Math.random() - 0.5) * 0.4, z: lerp(s.z, L.z, t) + (Math.random() - 0.5) * 0.6 }); }
         M.fx.rib.add(pts, 0.12, 1.5, 2.5, 5, 1, 0.14); M.audio.zap(); return true;
       }
       case "emp": {
@@ -452,7 +481,8 @@ export class Pilot {
         if (!need(A.range)) return false;
         const n = id === "chaingun" ? 10 : 6, lead = 0.7;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 0.55, (x, z) => {
-          for (let k = 0; k < n; k++) P.bullet(u, x + (Math.random() - 0.5) * 1.6, 0.8, z + (Math.random() - 0.5) * 1.6, id === "chaingun" ? 2 : 2.2, 4, [1, 0.75, 0.35]);
+          const ty = (this.M.racerByNid(L.nid) || L).y + 0.8;
+          for (let k = 0; k < n; k++) P.bullet(u, x + (Math.random() - 0.5) * 1.6, ty, z + (Math.random() - 0.5) * 1.6, id === "chaingun" ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
           M.audio.gunBurst && M.audio.gunBurst(u.x, u.z, n);
         });
         return true;
@@ -472,17 +502,17 @@ export class Pilot {
       case "rockets": {
         if (!need(A.range)) return false;
         for (let k = 0; k < 2; k++) P.shell(L.x + L.vx * 1.2 + (Math.random() - 0.5) * 6, L.z + L.vz * 1.2 + (Math.random() - 0.5) * 6, 1.2 + k * 0.25, 5, 18, u);
-        M.fx.muzzle(s.x, s.y - 0.5, s.z); M.audio.whoosh(s.x, s.z, 1); return true;
+        M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "salvo": {
         if (!need(A.range)) return false;
         for (let k = 0; k < 6; k++) { const t = 2.2 + k * 0.35; P.shell(L.x + L.vx * t + (Math.random() - 0.5) * 8, L.z + L.vz * t + (Math.random() - 0.5) * 8, t, 5.5, 22, u); }
-        M.fx.muzzle(s.x, 3, s.z); M.audio.cannon(s.x, s.z, true); return true;
+        M.audio.cannon(s.x, s.z, true); return true;
       }
       case "heavyShell": {
         if (!need(A.range)) return false;
         const t = 2.6; P.shell(L.x + L.vx * t, L.z + L.vz * t, t, 8, 38, u);
-        M.fx.muzzle(s.x, 3, s.z); M.audio.cannon(s.x, s.z, true); return true;
+        M.audio.cannon(s.x, s.z, true); return true;
       }
       case "bombs": {
         const V = Math.hypot(s.vx, s.vz), h = Math.max(0, s.y - 0);
@@ -500,7 +530,9 @@ export class Pilot {
       }
       case "gun25": {
         const c = this.gc;
-        for (let k = 0; k < 8; k++) P.round(u, c.x + (Math.random() - 0.5) * 7, c.z + (Math.random() - 0.5) * 7, 3, k % 2 === 0);
+        const o = this.gunPort();
+        for (let k = 0; k < 8; k++) P.round(u, c.x + (Math.random() - 0.5) * 7, c.z + (Math.random() - 0.5) * 7, 3, k % 2 === 0, o);
+        M.fx.muzzle(o.x, o.y, o.z);
         M.audio.gunBurst && M.audio.gunBurst(s.x, s.z, 8); return true;
       }
       case "warp": {
@@ -550,6 +582,18 @@ export class Pilot {
     u.spot = { x: damp(u.spot ? u.spot.x : tx, tx, 4, dt), z: damp(u.spot ? u.spot.z : tz, tz, 4, dt) };
     if (L && Math.hypot(u.spot.x - L.x, u.spot.z - L.z) < 6) { this.spotT = (this.spotT || 0) + dt; if (this.spotT > 1) { this.spotT = 0; this.M.effect(L, "track", { t: 2.5, quiet: true }); } }
   }
+  /* Things falling out of an aircraft on their way to the road. */
+  dropStep(dt) {
+    const fx = this.M.fx;
+    this.drops = this.drops.filter(d => {
+      d.t += dt;
+      const k = Math.min(1, d.t / d.tf);
+      const x = lerp(d.x0, d.x, k), z = lerp(d.z0, d.z, k), y = lerp(d.y0, 0.3, k * k);
+      fx.glow.add({ x, y, z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 0.7, s1: 0.6, r: 1.2, g: 1.2, b: 1.3, a: 0.6, shape: 0 });
+      if (k < 1) return true;
+      d.fn(); return false;
+    });
+  }
   drawHarpoon() {
     const L = this.M.racerByNid(this.hooked), s = this.s;
     if (!L) return;
@@ -578,9 +622,10 @@ export class Pilot {
     u.ram = !!this.fx.ram;
     u.boosting = !!this.boosting || !!this.fx.nitro;
     u.hp = this.hp;
-    if (u.h.turret && this.lock) {
-      const want = Math.atan2(this.lock.x - s.x, this.lock.z - s.z);
-      u.aim = u.aim === undefined ? s.yaw : u.aim + clamp(wrapAngle(want - u.aim), -2.5 * dt, 2.5 * dt);
+    if (u.h.turret) {
+      // track the locked car; with nothing locked, swing back to straight ahead
+      const want = this.lock ? Math.atan2(this.lock.x - s.x, this.lock.z - s.z) : s.yaw;
+      u.aim = u.aim === undefined ? s.yaw : wrapAngle(u.aim + clamp(wrapAngle(want - u.aim), -2.5 * dt, 2.5 * dt));
       u.h.turret.rotation.y = wrapAngle(u.aim - s.yaw);
     }
     if (u.h.barrel && (this.v.q === "salvo" || this.v.q === "heavyShell")) u.h.barrel.rotation.x = damp(u.h.barrel.rotation.x, this.deployed ? -0.75 : -0.25, 3, dt);
@@ -591,8 +636,9 @@ export class Pilot {
   camOpts() {
     const u = this.u, big = u ? Math.max(0, u.len - 4.5) : 0;
     if (this.cls === "jet") return { air: true, dist: 16, height: 5 };
-    if (this.cls === "air") return { air: true, dist: 6 + big * 0.5, height: 3.5 };
-    if (this.cls === "drone") return { air: true, dist: 2, height: 1.2 };
+    // aircraft: sit back and look down a little -- the street is what matters
+    if (this.cls === "air") return { air: true, dist: 9 + big * 0.6, height: 4, pitch: 0.28 };
+    if (this.cls === "drone") return { air: true, dist: 3, height: 1.4, pitch: 0.2 };
     return { dist: big * 0.9, height: big * 0.35 };
   }
 }

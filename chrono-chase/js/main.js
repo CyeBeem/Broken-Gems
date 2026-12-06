@@ -122,6 +122,30 @@ const lampLights = [0, 1].map(() => { const l = new THREE.PointLight(0xffb878, 0
 const carFill = new THREE.PointLight(0x8a7cff, 5, 16, 1.2); scene.add(carFill);
 const copLights = (quality === "low" ? [0] : [0, 1]).map(() => { const l = new THREE.PointLight(0xff2030, 0, 24, 2); scene.add(l); return l; });
 const nearLamps = [];
+/* Searchlight beams: a soft cone from the aircraft down to the pool of light
+   it throws, so you can see where the light comes from. */
+const beamMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+  uniforms: { uA: { value: 1.5 } },
+  vertexShader: `varying float vY; varying vec3 vN; varying vec3 vV;
+    void main() { vY = uv.y; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
+  fragmentShader: `uniform float uA; varying float vY; varying vec3 vN; varying vec3 vV;
+    void main() { float rim = abs(dot(normalize(vN), normalize(vV))); float a = uA * pow(rim, 1.5) * (0.05 + 0.2 * vY); gl_FragColor = vec4(0.85, 0.92, 1.0, a); }`
+});
+const beamGeo = new THREE.CylinderGeometry(0.35, 1, 1, 28, 1, true).translate(0, -0.5, 0).rotateX(-Math.PI / 2);
+const beams = [0, 1, 2].map(() => { const m = new THREE.Mesh(beamGeo, beamMat); m.visible = false; m.frustumCulled = false; m.renderOrder = 5; scene.add(m); return m; });
+function drawBeams(spots) {
+  beams.forEach((m, k) => {
+    const s = spots[k];
+    if (!s || s.ox === undefined) { m.visible = false; return; }
+    const tx = s.x, ty = (s.sy || 0) + 0.1, tz = s.z, d = Math.hypot(tx - s.ox, ty - s.oy, tz - s.oz);
+    if (d < 2) { m.visible = false; return; }
+    m.visible = true;
+    m.position.set(s.ox, s.oy, s.oz);
+    v3.set(tx, ty, tz); m.lookAt(v3);
+    m.scale.set(s.r * 0.78, s.r * 0.78, d);
+  });
+}
 
 const cam = new ChaseCam(viewW() / viewH());
 const post = new Post(renderer, quality);
@@ -836,7 +860,9 @@ function racerStep(dt) {
   const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };
   if (G.mode === "dying" || G.stalled > 0) raw.throttle = 0, raw.boost = false, raw.rocket = false, raw.brake = 0.5;
   if (G.mp) G.mp.modControls(raw, wdt);
+  const dead = G.mode === "dying" || G.stalled > 0;
   const ctl = G.ctl = wdt > 0 ? G.skills.step(wdt, raw) : Object.assign(G.ctl, { steer: raw.steer, throttle: raw.throttle, brake: raw.brake });
+  ctl.noReverse = dead;
   const cdt = wdt * (G.skills.boost ? SKILLS.shiftCopTime : 1);
   U.time.value += wdt; U.copTime.value += cdt;
   if (wdt <= 0) return;
@@ -1026,11 +1052,18 @@ function frame(dtReal) {
   if (G.mode === "dying") { G.deathT += dtReal; if (G.deathT > 1.9) showDeath(); }
 
   // world dressing
-  city.update(c.x, c.z);
-  city.follow(c.x, c.z);
+  // the city streams in round what you're looking at (a gunship's aim point is
+  // well away from the aircraft)
+  const focus = G.focus || c;
+  city.update(focus.x, focus.z);
+  city.follow(focus.x, focus.z);
   const L = G.police.lightsFor(c);
-  city.setLights(c, L.lit.map(u => ({ x: u.x, z: u.z, phase: u.phase })), L.spots);
-  city.lampsNear(c.x, c.z, nearLamps);
+  // headlights on the road: from the front of whatever I'm driving, fading
+  // out as it leaves the ground (nothing at all from an aircraft)
+  const hl = (G.mp && G.mp.game && G.mp.headlight()) || { x: c.x, z: c.z, yaw: c.yaw, w: clamp(1 - Math.max(0, (c.y || 0) - city.surfaceAt(c.x, c.z, (c.y || 0) + 0.5)) / 6, 0, 1) };
+  city.setLights(hl, L.lit.map(u => ({ x: u.x, z: u.z, phase: u.phase })), L.spots);
+  drawBeams(L.spots);
+  city.lampsNear(focus.x, focus.z, nearLamps);
   lampLights.forEach((l, k) => { const n = nearLamps[k]; if (n) { l.position.set(n.x, 7.7, n.z); l.intensity = 70; } else l.intensity = 0; });
   carFill.position.set(c.x, c.y + 6, c.z);
   copLights.forEach((l, k) => {

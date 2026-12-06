@@ -27,6 +27,9 @@ const AIR_INTERCEPT_SHARE = 0.25;  // of the jumps that would draw an air interc
 const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
 const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
+/* A gunship banks into its circle (the guns on the inside look down at the middle). */
+export const GUNSHIP_BANK = 0.3;
+
 export class Police {
   constructor(game) {
     this.g = game;
@@ -319,9 +322,9 @@ export class Police {
   }
   /* One cannon round from the jet's nose to (tx, tz): fast enough to draw
      as a straight line, so it lands where it was aimed. */
-  round(u, tx, tz, dmg, tracer) {
+  round(u, tx, tz, dmg, tracer, o) {
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
-    const x0 = u.x + fx * 5, y0 = u.y - 0.4, z0 = u.z + fz * 5;
+    const x0 = o ? o.x : u.x + fx * 5, y0 = o ? o.y : u.y - 0.4, z0 = o ? o.z : u.z + fz * 5;
     const y1 = this.g.city.surfaceAt(tx, tz, 999);
     const T = Math.hypot(tx - x0, y1 - y0, tz - z0) / 900;
     if (this.net) this.net("r", { x0, y0, z0, x1: tx, y1, z1: tz, dmg, tracer: tracer ? 1 : 0 });
@@ -341,7 +344,7 @@ export class Police {
       if (a.u.gone || a.u.wreck) { if (a.mk) a.mk.t = 0; return false; }
       a.t += dt;
       const k = Math.min(1, a.t / a.time), u = a.u;
-      const ox = u.x, oy = (u.y || 0) + Math.min(2.2, (u.hgt || 1.6)), oz = u.z;
+      const m = this.muzzleOf(u), ox = m.x, oy = m.y, oz = m.z;
       const ex = ox + (a.tx - ox) * k, ey = oy + (0.6 - oy) * k, ez = oz + (a.tz - oz) * k;
       const pulse = 0.6 + 0.4 * Math.sin(a.t * 30);
       fx.rib.add([{ x: ox, y: oy, z: oz }, { x: ex, y: ey, z: ez }], 0.06 + k * 0.05, 4, 0.25, 0.3, pulse);
@@ -351,26 +354,75 @@ export class Police {
       return true;
     });
   }
-  shell(x, z, delay, radius, damage, from) {
-    if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0 });
-    const mk = this.g.fx.marker(x, z, radius, delay, this.g.city.surfaceAt(x, z, 999));
-    this.shots.push({ kind: "shell", x, z, t: delay, radius, damage, mk, from });
+  /* Where a unit's guns are: under the nose of anything that flies, on the
+     roof of anything that drives. */
+  muzzleOf(u) {
+    const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
+    if (AIR_ROLES.has(u.role)) return { x: u.x + fx * Math.min(3, u.len * 0.3), y: (u.y || 0) - 0.7, z: u.z + fz * Math.min(3, u.len * 0.3) };
+    const a = u.aim ?? u.yaw;
+    return { x: u.x + Math.sin(a) * 0.6, y: (u.y || 0) + Math.min(2.6, (u.hgt || 1.6)) + 0.15, z: u.z + Math.cos(a) * 0.6 };
   }
-  bullet(u, tx, ty, tz, dmg, spread, color) {
-    ty += this.g.car.y || 0;
-    const dx = tx - u.x, dz = tz - u.z, dy = ty - (u.y + 1.5), d = Math.hypot(dx, dy, dz) || 1;
+  /* Where (and as what) a shell leaves the unit that fired it. */
+  shellFrom(u) {
+    if (!u) return null;
+    const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw), lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw), y = u.y || 0;
+    if (u.role === "jet") return { x: u.x - fx * 1.5, y: y - 1.4, z: u.z - fz * 1.5, k: "bomb", vx: u.vx || 0, vz: u.vz || 0 };
+    if (u.role === "gunship") return { x: u.x - lx * 3, y: y - 2.5, z: u.z - lz * 3, k: "gun" };
+    if (AIR_ROLES.has(u.role)) { const side = this.podSide = -(this.podSide || 1); return { x: u.x + fx * 1.2 + lx * side * 1.7, y: y - 0.9, z: u.z + fz * 1.2 + lz * side * 1.7, k: "rocket" }; }
+    const a = u.aim ?? u.yaw;
+    if (u.def && u.def.salvo) return { x: u.x - fx * u.len * 0.15 + lx * (this.r() - 0.5) * 1.4, y: y + (u.hgt || 2.4) + 0.4, z: u.z - fz * u.len * 0.15 + lz * (this.r() - 0.5) * 1.4, k: "arty" };
+    return { x: u.x + Math.sin(a) * u.len * 0.55, y: y + (u.hgt || 2.4) * 0.8, z: u.z + Math.cos(a) * u.len * 0.55, k: "arty" };
+  }
+  shell(x, z, delay, radius, damage, from, o) {
+    o = o || this.shellFrom(from);
+    const sy = this.g.city.surfaceAt(x, z, 999);
+    if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0, o: o ? [o.x, o.y, o.z, o.k, o.vx || 0, o.vz || 0] : 0 });
+    const mk = this.g.fx.marker(x, z, radius, delay, sy);
+    this.shots.push({ kind: "shell", x, z, t: delay, T: delay, radius, damage, mk, from, o, sy, trail: [] });
+    if (o) {
+      const fx = this.g.fx;
+      if (o.k === "rocket" || o.k === "arty") { fx.muzzle(o.x, o.y, o.z); fx.smokePuff(o.x, o.y, o.z, 2, { s0: 0.6, s1: 3, life: 1.2, c: 0.35, a: 0.45, spread: 0.6, vy: 1 }); }
+      if (o.k === "gun") fx.muzzle(o.x, o.y, o.z);
+    }
+  }
+  /* Where a launched shell is, k = 0..1 of the way. */
+  shellAt(s, k, out) {
+    const o = s.o, tx = s.x, ty = s.sy, tz = s.z;
+    if (o.k === "bomb") {
+      // released with the jet's speed: carries forward, falls faster and faster
+      out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = o.y + (ty - o.y) * k * k;
+    } else if (o.k === "arty") {
+      const H = clamp(Math.hypot(tx - o.x, tz - o.z) * 0.28, 12, 110);
+      out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = lerp(o.y, ty, k) + H * 4 * k * (1 - k);
+    } else {
+      const e = o.k === "rocket" ? k * k * (0.35 + 0.65 * k) / (0.35 + 0.65 * k * k) : k;     // rockets light up and accelerate
+      out.x = lerp(o.x, tx, e); out.z = lerp(o.z, tz, e); out.y = lerp(o.y, ty, e);
+    }
+    return out;
+  }
+  bullet(u, tx, ty, tz, dmg, spread, color, absY) {
+    if (!absY) ty += this.g.car.y || 0;
+    const m = this.muzzleOf(u);
+    const dx = tx - m.x, dz = tz - m.z, dy = ty - m.y, d = Math.hypot(dx, dy, dz) || 1;
     const sp = 260;
     const vx = dx / d * sp + (this.r() - 0.5) * spread, vz = dz / d * sp + (this.r() - 0.5) * spread;
-    if (this.net) this.net("b", { x: u.x, y: u.y + 1.5, z: u.z, vx, vy: dy / d * sp, vz, dmg, color });
-    this.shots.push({ kind: "bullet", x: u.x, y: u.y + 1.5, z: u.z, vx, vy: dy / d * sp, vz, t: 0.8, dmg, color });
+    if (this.net) this.net("b", { x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, dmg, color });
+    this.shots.push({ kind: "bullet", x: m.x, y: m.y, z: m.z, vx, vy: dy / d * sp, vz, t: Math.min(1.2, d / sp + 0.25), dmg, color });
+    if (this.r() < 0.5) this.g.fx.muzzle(m.x, m.y, m.z);
   }
+  /* A cannon round leaves the end of the barrel (turret height, out along
+     the way the turret points) and drops onto the street where it's aimed. */
   cannon(u, tx, tz, dmg, radius) {
-    const ox = u.x + Math.sin(u.aim || u.yaw) * 3, oz = u.z + Math.cos(u.aim || u.yaw) * 3;
-    const dx = tx - ox, dz = tz - oz, d = Math.hypot(dx, dz) || 1, sp = 120;
-    if (this.net) this.net("c", { x: ox, y: (u.y || 0) + 2.2, z: oz, tx, tz, dmg, radius });
-    this.shots.push({ kind: "cannon", x: ox, y: (u.y || 0) + 2.2, z: oz, vx: dx / d * sp, vy: 0, vz: dz / d * sp, t: d / sp + 0.1, dmg, radius, tx, tz });
-    this.g.fx.muzzle(ox, (u.y || 0) + 2.2, oz);
-    this.g.audio && this.g.audio.cannon(ox, oz);
+    const a = u.aim ?? u.yaw, m = this.muzzleOf(u), reach = Math.max(1.5, (u.len || 5) * 0.45);
+    const ox = m.x + Math.sin(a) * reach, oy = m.y - 0.35, oz = m.z + Math.cos(a) * reach;
+    if (this.net) this.net("c", { x: ox, y: oy, z: oz, tx, tz, dmg, radius });
+    this.cannonShot(ox, oy, oz, tx, tz, dmg, radius);
+  }
+  cannonShot(x, y, z, tx, tz, dmg, radius) {
+    const sy = this.g.city.surfaceAt(tx, tz, 999), dx = tx - x, dz = tz - z, d = Math.hypot(dx, dz) || 1, sp = 120, T = d / sp;
+    this.shots.push({ kind: "cannon", x, y, z, vx: dx / d * sp, vy: (sy + 0.6 - y) / T, vz: dz / d * sp, t: T + 0.1, dmg, radius, tx, tz, sy });
+    this.g.fx.muzzle(x, y, z);
+    this.g.audio && this.g.audio.cannon(x, z);
   }
 
   // ── the frame ─────────────────────────────────────────────────────────────
@@ -954,14 +1006,14 @@ export class Police {
       // widen the circle and climb away into the haze, then gone
       u.gR = (u.gR || 140) + dt * 45; u.gY = (u.gY || 95) + dt * 6;
       u.x = p.x + Math.cos(u.orbit) * u.gR; u.z = p.z + Math.sin(u.orbit) * u.gR; u.y = u.gY;
-      u.yaw = u.orbit + Math.PI;
+      u.yaw = Math.atan2(-Math.sin(u.orbit), Math.cos(u.orbit));                 // nose along the circle
       if (u.gR > 420) { this.despawn(u); this.gunshipT = 25; return; }
       this.pose(u, dt, 45);
       return;
     }
     u.x = p.x + Math.cos(u.orbit) * 140; u.z = p.z + Math.sin(u.orbit) * 140; u.y = 95;
-    u.yaw = u.orbit + Math.PI;
-    u.tilt = { x: 0, z: -0.35 };
+    u.yaw = Math.atan2(-Math.sin(u.orbit), Math.cos(u.orbit));                   // nose along the circle
+    u.tilt = { x: 0, z: GUNSHIP_BANK };
     u.fireT -= dt;
     if (u.fireT <= 0) { this.shell(p.x + p.vx * 2.6, p.z + p.vz * 2.6, 2.6, 7, 30, u); u.fireT = lerp(4.5, 2.6, clamp((this.g.stars - 42) / 18, 0, 1)); }
     if (u.age > 45) this.despawn(u), (this.gunshipT = 25);
@@ -1247,8 +1299,9 @@ export class Police {
         s.t -= cdt;
         if (s.t > 0) {
           if (s.t < 1.1 && !s.heard) { s.heard = true; this.g.audio && this.g.audio.incoming && this.g.audio.incoming(s.x, s.z, s.t); }
-          // a streak falling in for the last half second
-          if (s.t < 0.5) fx.rib.add([{ x: s.x, y: 2 + s.t * 120, z: s.z }, { x: s.x, y: s.t * 120, z: s.z }], 0.22, 3, 1.6, 0.6, 1);
+          if (s.o) this.drawShell(s, fx);
+          // (no launcher known: a streak falling in for the last half second)
+          else if (s.t < 0.5) fx.rib.add([{ x: s.x, y: 2 + s.t * 120, z: s.z }, { x: s.x, y: s.t * 120, z: s.z }], 0.22, 3, 1.6, 0.6, 1);
           return true;
         }
         const sy = this.g.city.surfaceAt(s.x, s.z, 999);
@@ -1276,12 +1329,13 @@ export class Police {
       if (s.kind === "cannon") {
         s.t -= cdt;
         const ox = s.x, oy = s.y, oz = s.z;
-        s.x += s.vx * cdt; s.z += s.vz * cdt;
+        s.x += s.vx * cdt; s.y += (s.vy || 0) * cdt; s.z += s.vz * cdt;
         fx.rib.add([{ x: ox, y: oy, z: oz }, { x: s.x, y: s.y, z: s.z }], 0.3, 3, 2, 0.8, 1);
-        if (s.t <= 0 || this.g.city.walls(s.x, s.z, 0.5).length) {
-          fx.explosion(s.x, 0.5, s.z, s.radius / 6);
+        if (s.t <= 0 || this.g.city.walls(s.x, s.z, 0.5).some(b => (b.h ?? 99) > s.y)) {
+          const gy = s.t <= 0 ? (s.sy ?? 0) : s.y;
+          fx.explosion(s.x, gy + 0.5, s.z, s.radius / 6);
           this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 7);
-          this.blast(s.x, s.z, s.radius, s.dmg, p);
+          this.blast(s.x, s.z, s.radius, s.dmg, p, gy);
           return false;
         }
         return true;
@@ -1298,6 +1352,22 @@ export class Police {
       if (s.y < 0) { fx.spark(s.x, 0.05, s.z, 2); return false; }
       return s.t > 0;
     });
+  }
+  drawShell(s, fx) {
+    const k = clamp(1 - s.t / s.T, 0, 1), P = this.shellAt(s, k, {}), o = s.o, T = s.trail;
+    T.push({ x: P.x, y: P.y, z: P.z });
+    const keep = o.k === "rocket" || o.k === "arty" ? 14 : o.k === "gun" ? 6 : 8;
+    if (T.length > keep) T.shift();
+    if (T.length > 1) {
+      const pts = T.map((q, i) => ({ x: q.x, y: q.y, z: q.z, a: (i + 1) / T.length, w: 0.3 + 0.7 * (i + 1) / T.length }));
+      if (o.k === "bomb") fx.rib.add(pts, 0.18, 0.5, 0.55, 0.7, 0.35);
+      else if (o.k === "gun") fx.rib.add(pts, 0.5, 3.2, 2.2, 1.0, 1);
+      else fx.rib.add(pts, 0.42, 3, 1.5, 0.5, 1);
+    }
+    // the head: a hot point (a dark casing for a bomb)
+    const hot = o.k === "bomb" ? [0.9, 0.5, 0.3, 0.35, 0.5] : o.k === "gun" ? [4, 3, 1.6, 1, 0.9] : [4, 2.2, 0.8, 1, 1.1];
+    fx.glow.add({ x: P.x, y: P.y, z: P.z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: hot[4], s1: hot[4] * 0.8, r: hot[0], g: hot[1], b: hot[2], a: hot[3], shape: 0 });
+    if ((o.k === "rocket" || o.k === "arty") && Math.random() < 0.45) fx.smokePuff(P.x, P.y, P.z, 1, { s0: 0.5, s1: 2.4, life: 0.9, c: 0.4, a: 0.32, spread: 0.2, vy: 0.4 });
   }
   blast(x, z, r, dmg, p, y = 0) {
     for (const T of this.hitTargets(p)) {
@@ -1350,8 +1420,8 @@ export class Police {
   lightsFor(p) {
     const lit = this.units.filter(u => !u.gone && !u.wreck && u.lights && !AIR_ROLES.has(u.role) && u.dist < 120)
       .sort((a, b) => a.dist - b.dist).slice(0, 8);
-    const spots = this.units.filter(u => !u.gone && !u.wreck && u.role === "heli" && u.spot).slice(0, 3)
-      .map(u => ({ x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.2 }));
+    const spots = this.units.filter(u => !u.gone && !u.wreck && u.spot && !u.preview).slice(0, 3)
+      .map(u => ({ x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.2, ox: u.x + Math.sin(u.yaw) * Math.min(3, u.len * 0.3), oy: (u.y || 0) - 0.9, oz: u.z + Math.cos(u.yaw) * Math.min(3, u.len * 0.3), sy: this.g.city.surfaceAt(u.spot.x, u.spot.z, 999) }));
     return { lit, spots };
   }
 
@@ -1461,16 +1531,13 @@ export class Police {
     const net = this.net; this.net = null;
     try {
       if (k === "w") { const u = this.byNid(d.u); if (u) this.warn(u, d.tx, d.tz, d.time, () => {}, d.ring || 0); }
-      else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u));
+      else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u), d.o ? { x: d.o[0], y: d.o[1], z: d.o[2], k: d.o[3], vx: d.o[4], vz: d.o[5] } : null);
       else if (k === "b") {
         this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: 0.8, dmg: d.dmg, color: d.color });
         const now = performance.now();
         if (!(this.lastBurst > now - 160)) { this.lastBurst = now; this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(d.x, d.z, 4); }
       } else if (k === "c") {
-        const sp = 120, dx = d.tx - d.x, dz = d.tz - d.z, dd = Math.hypot(dx, dz) || 1;
-        this.shots.push({ kind: "cannon", x: d.x, y: d.y, z: d.z, vx: dx / dd * sp, vy: 0, vz: dz / dd * sp, t: dd / sp + 0.1, dmg: d.dmg, radius: d.radius, tx: d.tx, tz: d.tz });
-        this.g.fx.muzzle(d.x, d.y, d.z);
-        this.g.audio && this.g.audio.cannon(d.x, d.z);
+        this.cannonShot(d.x, d.y, d.z, d.tx, d.tz, d.dmg, d.radius);
       } else if (k === "r") {
         this.shots.push({ kind: "round", x0: d.x0, y0: d.y0, z0: d.z0, x1: d.x1, y1: d.y1, z1: d.z1, px: d.x0, py: d.y0, pz: d.z0, t: 0, T: Math.hypot(d.x1 - d.x0, d.y1 - d.y0, d.z1 - d.z0) / 900, dmg: d.dmg, tracer: !!d.tracer });
       }

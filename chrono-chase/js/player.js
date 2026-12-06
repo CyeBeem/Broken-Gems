@@ -44,6 +44,8 @@ export function stepCar(s, c, dt, city, T = CAR) {
     }
     if (c.brake > 0) {
       if (vf > 0.5) a -= T.brake * c.brake;
+      // a dead engine can't reverse: the brake just holds it
+      else if (c.noReverse) a += vf < -0.5 ? T.brake * c.brake : -vf / dt;
       else if (vf > -T.reverseMax) a -= T.accel * 0.6 * c.brake;
     }
     if (!c.throttle && !c.brake) a -= Math.sign(vf) * Math.min(Math.abs(vf) / dt, 1.4 + speed * 0.025);

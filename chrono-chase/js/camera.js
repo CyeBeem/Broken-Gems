@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { clamp, lerp, damp, wrapAngle, smooth } from "./util.js";
 
+const _walls = [];
 export class ChaseCam {
   constructor(aspect) {
     this.cam = new THREE.PerspectiveCamera(66, aspect, 0.3, 2000);
@@ -44,19 +45,41 @@ export class ChaseCam {
     this.off.y += (height - this.off.y) * kh;
     // aircraft: the camera rides at their height, not most of the way down
     this.cy += ((ctx.air ? s.y : s.y * 0.85) - this.cy) * (ctx.air ? 1 - Math.exp(-8 * dt) : kv);
-    const want = new THREE.Vector3(s.x + this.off.x, this.cy + this.off.y, s.z + this.off.z);
+    // mouse look: swing the offset round the car, and up or down -- straight
+    // away, not through the springs, so it answers the hand
+    let ox = this.off.x, oy = this.off.y, oz = this.off.z;
+    const ly = ctx.lookYaw || 0, lp = (ctx.lookPitch || 0) + (ctx.pitch || 0);
+    if (ly || lp) {
+      const cb = Math.cos(ly), sb = Math.sin(ly);
+      [ox, oz] = [ox * cb + oz * sb, -ox * sb + oz * cb];
+      const hd = Math.hypot(ox, oz) || 1e-3, len = Math.hypot(hd, oy);
+      const a = clamp(Math.atan2(oy, hd) + lp, -0.12, 1.25);
+      const nh = len * Math.cos(a);
+      ox *= nh / hd; oz *= nh / hd; oy = len * Math.sin(a);
+    }
+    const want = new THREE.Vector3(s.x + ox, this.cy + oy, s.z + oz);
     // a touch of lag under hard acceleration sells the speed
     const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);
     this.lastSpeed = speed;
     this.accLag = damp(this.accLag || 0, clamp(acc * 0.06, -1.2, 1.5), 3, dt);
     want.x -= Math.sin(vyaw) * this.accLag; want.z -= Math.cos(vyaw) * this.accLag;
 
-    // keep the camera out of buildings: walk it in toward the car until clear
+    // keep a clear line to the car: if a building is in the way (or the
+    // camera would be inside one), come in in front of it at once, and ease
+    // back out once the view is clear again
     if (ctx.city) {
-      for (let k = 0; k < 6; k++) {
-        const walls = ctx.city.walls(want.x, want.z, 0.6);
-        if (!walls.length || want.y > Math.max(...walls.map(b => b.h))) break;
-        want.lerp(new THREE.Vector3(s.x, s.y + height, s.z), 0.3);
+      const fx0 = s.x, fy0 = s.y + 1.2, fz0 = s.z;
+      const dx = want.x - fx0, dy = want.y - fy0, dz = want.z - fz0, L = Math.hypot(dx, dy, dz);
+      const n = Math.max(2, Math.ceil(L / 0.7));
+      let clear = 1;
+      for (let i = 1; i <= n; i++) {
+        const t = i / n, y = fy0 + dy * t;
+        if (ctx.city.walls(fx0 + dx * t, fz0 + dz * t, 0.45, _walls).some(b => y < b.h + 0.4 && y > (b.base || 0) - 0.5)) { clear = Math.max(0, (i - 1.5) / n); break; }
+      }
+      this.occ = Math.min(clear, damp(this.occ ?? 1, 1, 2.2, dt));
+      if (this.occ < 1) {
+        const k = Math.max(this.occ, Math.min(1, 1.6 / (L || 1)));
+        want.set(fx0 + dx * k, fy0 + dy * k, fz0 + dz * k);
       }
     }
     // a vehicle parked where the camera wants to be: rise up and over it
@@ -70,8 +93,9 @@ export class ChaseCam {
     this.lag.multiplyScalar(Math.exp(-9 * (ctx.realDt || dt)));
     this.pos.copy(want).add(this.lag);
 
-    const lookAhead = 3.5 + speed * 0.06;
-    this.look.set(s.x + Math.sin(vyaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(vyaw) * lookAhead + this.lag.z);
+    const lookAhead = (3.5 + speed * 0.06) * (1 - Math.min(1, Math.abs(ly) / 1.2) * 0.7);
+    const lyaw = vyaw + ly;
+    this.look.set(s.x + Math.sin(lyaw) * lookAhead + this.lag.x, s.y + 1.0 + this.lag.y, s.z + Math.cos(lyaw) * lookAhead + this.lag.z);
 
     this.fov = damp(this.fov, 64 + smooth(10, 60, speed) * 14 + boost * 18 + (ctx.warpKick || 0) * 34, 4, dt);
     this.cam.fov = this.fov;

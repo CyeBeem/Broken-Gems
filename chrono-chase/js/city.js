@@ -819,7 +819,7 @@ export class City {
   /* Push per-frame uniforms: headlights, cop lights, searchlights. */
   setLights(car, cops, spots) {
     const u = this.groundU;
-    u.uCar.value.set(car.x, car.z, car.yaw, 1);
+    u.uCar.value.set(car.x, car.z, car.yaw, car.w ?? 1);
     for (let k = 0; k < 8; k++) {
       const c = cops[k];
       if (c) u.uCops.value[k].set(c.x, c.z, 1, c.phase); else u.uCops.value[k].z = 0;

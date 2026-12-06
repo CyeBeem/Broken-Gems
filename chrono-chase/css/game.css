@@ -519,3 +519,25 @@ body[data-mode="play"].veh-open, body[data-mode="count"].veh-open, body[data-mod
 .paint-custom input[type=range]::-moz-range-thumb { width: 8px; height: 18px; border: 0; border-radius: 0; background: #fff; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.6); }
 #ppHue { --track: linear-gradient(90deg, #e31c1c, #e3a01c, #c8e31c, #1ce35a, #1ce3d0, #1c78e3, #4a1ce3, #b41ce3, #e31c8c, #e31c1c); }
 .pcard .chip { width: 12px; height: 12px; flex: none; background: var(--c); transform: none !important; box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.25); }
+
+/* cop vehicles: vertical switch (unlock with wanted level / sandbox) */
+.vtog { display: grid; grid-template-columns: 22px auto; grid-template-rows: 1fr 1fr; column-gap: 12px; row-gap: 2px; align-items: center; justify-self: start; }
+.vtog .vt { grid-column: 1; grid-row: 1 / span 2; position: relative; width: 22px; height: 46px; background: rgba(255, 255, 255, 0.1); cursor: pointer; transform: skewX(var(--skew)); }
+.vtog .vt b { position: absolute; left: 3px; top: 3px; width: 16px; height: 19px; background: var(--cyan); transition: top .16s cubic-bezier(.3, 1.4, .5, 1), background .16s; }
+.vtog.down .vt b { top: 24px; background: var(--gold); }
+.vtog button { grid-column: 2; background: none; border: 0; padding: 2px 0; text-align: left; cursor: pointer; font: italic 800 15px/1 var(--num); letter-spacing: .04em; color: var(--mute); transition: color .12s; white-space: nowrap; }
+.vtog button:nth-of-type(1) { grid-row: 1; }
+.vtog button:nth-of-type(2) { grid-row: 2; }
+.vtog button.on { color: var(--text); }
+.vtog button:not(.on):hover { color: var(--text); }
+.vtog.ro .vt, .vtog.ro button { cursor: default; pointer-events: none; }
+.vtog.ro button:not(.on) { opacity: .45; }
+.settings.compact { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 22px; }
+/* vehicle picker: not unlocked yet */
+.vcard { position: relative; }
+.vcard .lk { position: absolute; right: 7px; top: 7px; font: italic 800 12px/1 var(--num); color: var(--gold); font-style: normal; }
+.vcard.locked b, .vcard.locked em { opacity: .4; }
+.vcard.locked b { padding-right: 30px; }
+.vcard.locked.on { background: rgba(255, 255, 255, 0.35); }
+#vehStars { color: var(--gold); margin-top: 2px; }
+#vehStars:empty { display: none; }

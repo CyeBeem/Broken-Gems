@@ -33,7 +33,8 @@ const NID_BOT = 50000, NID_PLAYER = 60000;
 /* AI racers take bright, easy-to-follow colours first. */
 const BOT_PAINTS = [0x1450d8, 0xe0a414, 0x12a35a, 0xe0601a, 0x8a1fc2, 0x0fb5b5, 0xd0247a, 0x7ac70c, 0x5aa8f0, 0xdcdce4];
 const BOT_NAMES = ["VIPER", "GHOST", "BLITZ", "NOVA", "RIOT", "EMBER", "JINX", "HAVOC"];
-export const DEFAULTS = { win: "lps", revives: true, timer: 10 };
+export const DEFAULTS = { win: "lps", revives: true, timer: 10, cops: "unlock" };
+const copsSetting = v => v === "sandbox" ? "sandbox" : "unlock";
 export const ST = { FREE: 0, CAUGHT: 1, OUT: 2, WAIT: 3 };
 const HOST_ONLY = new Set(["bump", "heat", "caught", "rev", "wk"]);
 const GOALS = { block: F2.GOAL_BLOCK, pin: F2.GOAL_PIN, spin: F2.GOAL_BLOCK | F2.GOAL_PIN };
@@ -60,6 +61,8 @@ export class MP {
     this.dyn = [];
     this.ui = new MPUI(this);
     this.findPaint();
+    this.look = { yaw: 0, pitch: 0, idle: 9 };
+    this.bindMouse();
     this.startTicker();
     addEventListener("pagehide", () => { if (this.role === "host" && this.room) navigator.sendBeacon && navigator.sendBeacon(Lobbies.closeUrl, JSON.stringify({ id: this.room.id, token: this.token })); });
   }
@@ -70,12 +73,74 @@ export class MP {
   get myName() { return cleanName(Prefs.get("name", "")) || "PLAYER"; }
   openHub(msg) { this.ui.openHub(msg); }
   me() { return this.game && this.game.me; }
+
+  /* ── the mouse: look around (and fire) as police or while watching ──── */
+  mouseLooks() {
+    const g = this.game;
+    return !!g && !this.menuOpen && ((g.myTeam === "police" && (this.copState === "drive" || this.copState === "reset")) || this.spectating());
+  }
+  bindMouse() {
+    const canvas = () => document.querySelector("canvas");
+    addEventListener("mousemove", e => {
+      if (!this.mouseLooks()) return;
+      // a captured mouse looks around; a free one only while you drag
+      if (document.pointerLockElement !== canvas() && !e.buttons) return;
+      const k = 0.0024 * (Prefs.get("mouseSens", 1) || 1);
+      const L = this.look;
+      L.yaw -= e.movementX * k;
+      L.pitch = clamp(L.pitch + e.movementY * k, -0.55, 1.1);
+      L.idle = 0;
+    });
+    addEventListener("mousedown", e => {
+      if (!this.mouseLooks()) return;
+      if (e.target.closest && e.target.closest("button, input, a, .screen.show .panel")) return;
+      if (document.pointerLockElement !== canvas()) { this.lockMouse(); return; }
+      if (this.game.myTeam !== "police" || this.copState !== "drive") return;
+      if (e.button === 0) { this.tapQ = true; this.mouseQ = true; }
+      if (e.button === 2) this.tapE = true;
+    });
+    addEventListener("mouseup", e => { if (e.button === 0) this.mouseQ = false; });
+    addEventListener("contextmenu", e => { if (this.mouseLooks()) e.preventDefault(); });
+    addEventListener("wheel", e => {
+      if (!this.mouseLooks() || !this.pilot || this.pilot.cls !== "gunship") return;
+      this.gunZoom = clamp((this.gunZoom || 1) * Math.exp(e.deltaY * 0.0012), 0.55, 1.6);
+    }, { passive: true });
+    document.addEventListener("pointerlockchange", () => {
+      const locked = !!document.pointerLockElement;
+      document.body.classList.toggle("mouse-locked", locked);
+      // Esc while locked: the browser takes the key, so open the menu ourselves
+      if (!locked && this.mouseLooks() && !this.wantUnlock) { this.lockLostAt = performance.now(); this.toggleMenu(); }
+      this.wantUnlock = false; this.mouseQ = false;
+    });
+  }
+  lockMouse() { const c = document.querySelector("canvas"); if (c && c.requestPointerLock && document.pointerLockElement !== c) { try { const r = c.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) {} } }
+  unlockMouse() { if (document.pointerLockElement) { this.wantUnlock = true; document.exitPointerLock(); } }
+  /* The way the camera looks, flat. */
+  viewYaw() {
+    const d = this.K.cam.cam.getWorldDirection(v3);
+    return Math.atan2(d.x, d.z);
+  }
+  /* Where the ground glow of my headlights goes (main.js asks). */
+  headlight() {
+    const g = this.game, pl = this.pilot;
+    if (!g || g.myTeam !== "police" || !pl || pl.dead || !pl.u) return null;
+    const s = pl.s, u = pl.u;
+    if (pl.cls !== "car" && pl.cls !== "moto" && pl.cls !== "hover") return { x: s.x, z: s.z, yaw: s.yaw, w: 0 };
+    const f = Math.max(0, u.len * 0.5 - 2.2);
+    return { x: s.x + Math.sin(s.yaw) * f, z: s.z + Math.cos(s.yaw) * f, yaw: s.yaw, w: pl.fx.stealth ? 0 : s.onGround ? 1 : 0.4 };
+  }
+  /* Sandbox, or earned with the wanted level. */
+  copUnlocked(type) {
+    const g = this.game;
+    if (!g || copsSetting(g.settings.cops) === "sandbox") return true;
+    return (UNITS[type].unlock || 1) <= Math.max(1, this.G.stars || 1);
+  }
   racerFree() { const g = this.game; return !!g && g.myTeam === "racer" && g.me.status === ST.FREE && !this.menuOpen; }
   spectating() { const g = this.game; return !!g && (g.myTeam === "spec" || (g.myTeam === "racer" && g.me.status === ST.OUT)); }
 
   /* ── session ────────────────────────────────────────────────────────── */
   async host(name, pub, settings) {
-    const R = { name, pub, showCode: false, settings: { win: settings.win, revives: settings.revives, timer: settings.timer },
+    const R = { name, pub, showCode: false, settings: { win: settings.win, revives: settings.revives, timer: settings.timer, cops: copsSetting(settings.cops) },
       aiSquad: true, leader: "host", players: [{ id: "host", name: this.myName, team: "racer", slot: 0, ping: 0, want: this.myPaint, paint: this.myPaint, rAt: 0 }], bots: [], phase: "lobby", max: MAX_HUMANS };
     const L = await Lobbies.create(name, pub, this.infoFor(R));
     R.id = L.id; R.code = L.code;
@@ -118,7 +183,7 @@ export class MP {
 
   infoFor(R) {
     return { host: this.myName, n: R.players.length, max: MAX_HUMANS, ai: R.aiSquad ? 1 : 0, win: R.settings.win, rev: R.settings.revives ? 1 : 0,
-      timer: R.settings.timer, phase: R.phase, bots: R.bots.length };
+      timer: R.settings.timer, phase: R.phase, bots: R.bots.length, sb: R.settings.cops === "sandbox" ? 1 : 0 };
   }
   beat() { const R = this.room; if (this.role === "host" && R) Lobbies.beat(R.id, this.token, R.name, R.pub, this.infoFor(R)).catch(() => {}); }
   pingAll() { if (this.net && this.role === "host") for (const p of this.net.peers.values()) if (p.open) p.send({ t: "ping", k: performance.now() }); }
@@ -221,7 +286,7 @@ export class MP {
   }
   setSettings(S) {
     const R = this.room; if (!R) return;
-    R.settings = { win: S.win, revives: S.revives, timer: S.timer };
+    R.settings = { win: S.win, revives: S.revives, timer: S.timer, cops: copsSetting(S.cops) };
     R.pub = !!S.pub;
     Prefs.set("mpSettings", { ...R.settings, pub: R.pub });
     this.sendRoom(); this.beat();
@@ -341,6 +406,7 @@ export class MP {
     if (!s || s === G.stars) return;
     if (s > G.stars) this.K.audio.chime("star");
     G.stars = s; G.mult = 1 + s * SCORE.starMul;
+    G.police.preload(s);                       // so newly unlocked vehicles are ready to deploy
   }
 
   /* ── the round ──────────────────────────────────────────────────────── */
@@ -432,12 +498,13 @@ export class MP {
     this.game = null;
     this.destroyPreview();
     this.pilot = null; this.deadUnit = null; this.copState = null;
+    this.unlockMouse(); this.mouseQ = false;
     P_.clear(); P_.net = null; P_.targetsFn = null; P_.noBuildingDamage = false;
     for (const C of this.cars.values()) this.dropView(C);
     for (const B of this.bots) this.dropView(B);
     this.cars.clear(); this.bots = []; this.puppets.clear(); this.ctxs.clear(); this.recs.clear();
     K.city.resetDamage();
-    Object.assign(G, { camHook: null, camOpts: null, engineOff: false, camTarget: null, stop: null, bust: 0, contacts: null });
+    Object.assign(G, { camHook: null, camOpts: null, engineOff: false, camTarget: null, stop: null, bust: 0, contacts: null, focus: null });
     K.view.group.visible = true; this.setPaint(null);
     document.body.classList.remove("role-police", "role-spec", "role-racer", "gunship", "veh-open", "mp-menu-open", "arrest");
     $("mpHud").classList.add("hidden"); $("tags").innerHTML = ""; this.tags.clear();
@@ -516,7 +583,15 @@ export class MP {
     }
     const aiOn = g.aiSquad && g.t >= g.head;
     P_.updateMP(dt, ctxs, G.stars, aiOn);
-    if (aiOn && ctxs.length) this.heat(dt * (0.6 + G.stars * 0.03));
+    if (g.t >= g.head && ctxs.length) {
+      this.heat(dt * (0.6 + G.stars * 0.03));
+      // a round is short: the wanted level climbs the whole ladder over it
+      // (topping out at 85 % of the timer, or 10 minutes with no timer), so
+      // every cop vehicle comes into play. Takedowns push it along faster.
+      const span = g.timer ? Math.max(60, (g.timer - g.head) * 0.85) : 600;
+      const floor = starHeat(Math.floor(MAX_STARS * Math.min(1, (g.t - g.head) / span)));
+      if (G.heat < floor) this.heat(floor - G.heat);
+    }
     // bumps a player gave AI units are applied above, through events
     if (!g.ended && g.went) this.checkWin();
   }
@@ -805,12 +880,12 @@ export class MP {
 
   /* ── heat (the leader keeps the wanted level) ───────────────────────── */
   addHeat(h) {
-    const g = this.game; if (!g || !g.aiSquad) return;
+    const g = this.game; if (!g) return;
     if (this.role === "host") this.heat(h); else this.emit("heat", { h });
   }
   heat(h) {
     const G = this.G;
-    if (!this.game || !this.game.aiSquad || G.stars >= MAX_STARS) return;
+    if (!this.game || G.stars >= MAX_STARS) return;
     G.heat += h;
     let s = G.stars;
     while (s < MAX_STARS && G.heat >= starHeat(s + 1)) s++;
@@ -1010,6 +1085,7 @@ export class MP {
       police: G.police, city: K.city, fx: K.fx, audio: K.audio,
       get nid() { return mp.myNid; },
       obstacles: out => mp.obstacles(out),
+      ensureCity: (x, z) => mp.ensureCity(x, z),
       emit: (k, d) => mp.emit(k, d),
       addDynamic: (d, life) => mp.addDyn(d, life),
       say: (t, k) => G.hud.callout(t, k),
@@ -1024,7 +1100,7 @@ export class MP {
       flash: (a, col) => { G.flash = a; K.post.U.uFlashCol.value.set(col[0], col[1], col[2]); },
       shake: n => K.cam.shake(n),
       now: () => performance.now() / 1000,
-      camYaw: () => { const s = mp.pilot.s, c = mp.pilot.gc; return c ? Math.atan2(c.x - s.x, c.z - s.z) : s.yaw; }
+      camYaw: () => mp.pilot && mp.pilot.cls === "gunship" ? mp.look.yaw : mp.viewYaw()
     };
   }
   /* Free getaway cars, as lock targets. */
@@ -1039,14 +1115,17 @@ export class MP {
     return out;
   }
   lockable(range, air) {
-    const s = this.pilot && this.pilot.s; if (!s) return null;
+    const pl = this.pilot, s = pl && pl.s; if (!s) return null;
+    // the car you're looking at (and failing that, the nearest): the camera
+    // can look anywhere, so that's what aims
+    const view = this.viewYaw();
     let best = null, bs = 1e9;
     for (const L of this.racerList()) {
       const d = Math.hypot(L.x - s.x, L.z - s.z);
       if (d > range) continue;
-      const off = Math.abs(wrapAngle(Math.atan2(L.x - s.x, L.z - s.z) - s.yaw));
-      if (!air && off > 1.3 && d > 18) continue;
-      const score = d + (air ? 0 : off * 25);
+      const off = Math.abs(wrapAngle(Math.atan2(L.x - s.x, L.z - s.z) - view));
+      if (!air && off > 1.4 && d > 18) continue;
+      const score = d * (air ? 0.4 : 1) + off * (air ? 70 : 30);
       if (score < bs) { bs = score; best = L; }
     }
     return best;
@@ -1073,7 +1152,7 @@ export class MP {
     if (pl && !pl.dead && (this.copState === "drive" || this.copState === "reset")) {
       const inp = this.K.input, off = this.menuOpen;
       const I = off ? { tapQ: false, tapE: false, holdQ: false, steer: 0, throttle: 0, brake: 0, boost: false, space: false }
-        : { tapQ: !!this.tapQ, tapE: !!this.tapE, holdQ: inp.has("KeyQ"), steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space") };
+        : { tapQ: !!this.tapQ, tapE: !!this.tapE, holdQ: inp.has("KeyQ") || !!this.mouseQ, steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space") };
       this.tapQ = this.tapE = false;
       this.prePos = { x: pl.s.x, y: pl.s.y, z: pl.s.z };
       this.ensureCity(pl.s.x, pl.s.z);
@@ -1105,7 +1184,9 @@ export class MP {
     document.body.classList.add("veh-open");
     this.previewAt = this.copSpawn("cruiser") || { x: G.car.x, z: G.car.z, yaw: 0 };
     this.previewAt.yaw = this.previewAt.yaw || 0;
-    this.ui.openVeh(Prefs.get("mpVeh", "cruiser"));
+    this.unlockMouse();
+    const want = Prefs.get("mpVeh", "cruiser");
+    this.ui.openVeh(VEH[want] && this.copUnlocked(want) ? want : "cruiser");
   }
   /* Where a police player comes in: out of sight of a getaway car. */
   copSpawn(type) {
@@ -1114,7 +1195,18 @@ export class MP {
     if (!t) return null;
     const cls = VEH[type].cls, p = { x: t.x, z: t.z, vx: t.vx || 0, vz: t.vz || 0 };
     this.ensureCity(p.x, p.z);
-    if (cls === "jet") { const a = Math.random() * Math.PI * 2; return { x: p.x - Math.sin(a) * 700, z: p.z - Math.cos(a) * 700, yaw: a, y: 140 }; }
+    if (cls === "jet") {
+      // run in low over the city, clear of any tower in the first couple of
+      // seconds (after that, flying round them is the pilot's job)
+      const a = Math.random() * Math.PI * 2, x0 = p.x - Math.sin(a) * 600, z0 = p.z - Math.cos(a) * 600;
+      let top = 0;
+      for (let k = 0; k <= 12; k++) {
+        const x = x0 + Math.sin(a) * k * 20, z = z0 + Math.cos(a) * k * 20;
+        this.ensureCity(x, z);
+        for (const b of this.K.city.walls(x, z, 8)) top = Math.max(top, b.h);
+      }
+      return { x: x0, z: z0, yaw: a, y: Math.max(80, top + 14) };
+    }
     if (cls === "gunship") return { x: p.x + 140, z: p.z, yaw: 0, cx: p.x, cz: p.z };
     const at = P_.spawnPoint(p, cls === "air" || cls === "drone");
     if (at) { this.ensureCity(at.x, at.z); return at; }
@@ -1152,6 +1244,7 @@ export class MP {
     const g = this.game, G = this.G, K = this.K;
     if (!g || this.copState !== "select") return;
     if (g.t < g.head || G.mode !== "play") { K.audio.ui("denied"); return; }
+    if (!this.copUnlocked(type)) { K.audio.ui("denied"); this.ui.vehMsg("UNLOCKS AT " + UNITS[type].unlock + " STARS"); return; }
     const at = this.copSpawn(type);
     if (!at) { K.audio.ui("denied"); return; }
     this.destroyPreview();
@@ -1167,16 +1260,38 @@ export class MP {
     G.engineOff = pl.cls === "air" || pl.cls === "drone" || pl.cls === "jet" || pl.cls === "gunship";
     G.car = pl.s; G.hp = pl.hp; G.maxHp = pl.maxHp;
     G.camOpts = pl.camOpts();
-    G.camHook = pl.cls === "gunship" ? (cam) => {
-      const s = pl.s, c = pl.gc;
-      cam.position.set(s.x, s.y - 2, s.z); cam.fov = 32; cam.updateProjectionMatrix();
-      v3.set(c.x, 0, c.z); cam.lookAt(v3);
-      return true;
-    } : null;
+    this.look = { yaw: 0, pitch: 0, idle: 9 };
+    this.gunZoom = 1;
+    this.gunCam = null; G.focus = null;
+    // the gunship: you look down at the ground from its height, and the
+    // mouse turns the view -- it doesn't spin with the orbit
+    if (pl.cls === "gunship") this.look.yaw = Math.atan2(pl.gc.x - pl.s.x, pl.gc.z - pl.s.z);
+    G.camHook = pl.cls === "gunship" ? (cam, dt) => this.gunshipCam(cam, dt) : null;
+    this.lockMouse();
     K.cam.snap(pl.s);
     K.city.center = null;
     this.ui.copTiles(pl);
     this.center("", VEH[type] ? UNITS[type].name.toUpperCase() + " DEPLOYED" : "", "", 2);
+  }
+  gunshipCam(cam, dt) {
+    const pl = this.pilot; if (!pl || !pl.gc) return false;
+    const c = pl.gc, L = this.look, K = this.K;
+    const pitch = clamp(1.2 + L.pitch * 0.75, 0.55, 1.5);             // from a shallow look to straight down
+    // never so far out that the haze starts eating the city
+    const D = Math.min(110 * (this.gunZoom || 1), 1.05 / (K.scene.fog ? K.scene.fog.density : 0.0058)), y = this.K.city.surfaceAt(c.x, c.z, 999);
+    this.G.focus = { x: c.x, z: c.z };
+    const want = { x: c.x - Math.sin(L.yaw) * Math.cos(pitch) * D, y: y + Math.sin(pitch) * D, z: c.z - Math.cos(L.yaw) * Math.cos(pitch) * D };
+    // never inside a tower: ride up over the roof
+    for (const b of K.city.walls(want.x, want.z, 8)) want.y = Math.max(want.y, b.h + 8);
+    const C = this.gunCam || (this.gunCam = Object.assign({}, want));
+    const k = 1 - Math.exp(-14 * dt);
+    C.x += (want.x - C.x) * k; C.y += (want.y - C.y) * k; C.z += (want.z - C.z) * k;
+    const sh = K.cam.shakeAmt || 0;
+    cam.position.set(C.x + (Math.random() - 0.5) * sh, C.y + (Math.random() - 0.5) * sh, C.z + (Math.random() - 0.5) * sh);
+    cam.fov = 34; cam.updateProjectionMatrix();
+    v3.set(c.x, y, c.z); cam.lookAt(v3);
+    K.cam.shakeAmt = Math.max(0, sh - dt * 3);
+    return true;
   }
   startReset() {
     if (this.copState !== "drive") return;
@@ -1191,7 +1306,7 @@ export class MP {
     if (u && !u.gone) { P_.takedown(u); this.deadUnit = u; }
     this.copState = "dead"; this.deadT = 2.4;
     $("resetBox").classList.remove("show");
-    G.camHook = null;
+    G.camHook = null; G.focus = null;
     G.car = Object.assign({}, pl.s, { vx: 0, vz: 0, vy: 0, yawRate: 0 });
     document.body.classList.remove("gunship");
     this.ev("wk", { id: this.myId, by: pl.lastBy || 0, kind, type: pl.type });
@@ -1395,9 +1510,21 @@ export class MP {
       if (T.has("KeyD") || T.has("ArrowRight")) this.specIdx++;
     }
   }
+  /* Mouse look for the chase camera: eases back behind you a moment after
+     you let go of the mouse, once you're moving. */
+  lookOpts(dt, speed) {
+    const L = this.look;
+    L.idle += dt;
+    if (L.idle > 1.4 && speed > 8) { const k = 1 - Math.exp(-2.2 * dt); L.yaw = wrapAngle(L.yaw) * (1 - k); L.pitch *= 1 - k; }
+    return { lookYaw: L.yaw, lookPitch: L.pitch };
+  }
   toggleMenu() {
     if (!this.game) return;
+    // losing the pointer lock to Esc opens the menu; the same Esc arriving as a key mustn't shut it again
+    if (this.menuOpen && performance.now() - (this.lockLostAt || 0) < 300) return;
     this.menuOpen = !this.menuOpen;
+    if (this.menuOpen) this.unlockMouse();
+    else if (this.mouseLooks()) this.lockMouse();
     document.body.classList.toggle("mp-menu-open", this.menuOpen);
     if (this.menuOpen) { $("btnMmVehicle").hidden = this.game.myTeam !== "police" || this.copState !== "drive"; this.K.showScreen("mpMenu"); }
     else this.K.showScreen(this.copState === "select" ? "vehScreen" : null);
@@ -1448,7 +1575,10 @@ export class MP {
         this.deadT -= dt;
         if (this.deadT <= 0) this.openSelect();
       }
-      if (this.pilot && !this.pilot.dead) this.ui.copHud(this.pilot);
+      if (this.pilot && !this.pilot.dead) {
+        this.ui.copHud(this.pilot);
+        if (this.pilot.cls !== "gunship") G.camOpts = Object.assign(this.pilot.camOpts(), this.lookOpts(dt, Math.hypot(this.pilot.s.vx, this.pilot.s.vz)));
+      }
     } else if (spec) {
       const list = this.specList();
       const bar = $("specBar");
@@ -1457,7 +1587,8 @@ export class MP {
         const T = list[this.specIdx];
         G.car = T.s || this.specProxy(T.u);
         G.camTarget = T.u || null;
-        G.camOpts = T.u && AIR_ROLES.has(T.u.role) ? { air: true, dist: 4, height: 2.5 } : null;
+        if (T !== this.lastSpec) { this.lastSpec = T; this.look = { yaw: 0, pitch: 0, idle: 9 }; }
+        G.camOpts = Object.assign(T.u && AIR_ROLES.has(T.u.role) ? { air: true, dist: 4, height: 2.5 } : {}, this.lookOpts(dt, Math.hypot(G.car.vx, G.car.vz)));
         $("specName").textContent = T.name;
         $("specName").className = T.team;
         bar.classList.add("show");

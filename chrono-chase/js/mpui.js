@@ -16,7 +16,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fmtT = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 const CLS = { car: "GROUND", moto: "BIKE", hover: "HOVER", air: "HELICOPTER", drone: "DRONE", jet: "JET", gunship: "GUNSHIP" };
 const BOOST = { car: "BOOST", moto: "BOOST", hover: "BOOST", air: "DESCEND", drone: "DESCEND", jet: "DIVE", gunship: "FAST AIM" };
-const FILTERS = { q: "", vis: "all", ai: "any", mode: "any", timer: "any", hideFull: false, notStarted: false };
+const FILTERS = { q: "", vis: "all", ai: "any", mode: "any", timer: "any", cops: "any", hideFull: false, notStarted: false };
 const modeLabel = i => i.win === "lps" ? "LAST ONE STANDING" : "EVERYONE CAUGHT" + (i.rev ? " + REVIVES" : "");
 const swatchName = c => (SWATCHES.find(s => s[0] === c) || [0, "CUSTOM"])[1];
 const tone2l = t => 0.14 + t / 100 * 0.68, l2tone = l => Math.round(Math.max(0, Math.min(100, (l - 0.14) / 0.68 * 100)));
@@ -156,10 +156,24 @@ export class MPUI {
       row("VISIBILITY", `<label class="switch${ro ? " ro" : ""}"><input type="checkbox" data-k="pub" ${S.pub ? "" : "checked"} ${ro ? "disabled" : ""}><i></i><span>${S.pub ? "PUBLIC" : "PRIVATE"}</span></label>`) +
       row("WIN CONDITION", seg("win", [["lps", "LAST ONE STANDING"], ["all", "EVERYONE CAUGHT"]], S.win, ro)) +
       row("REVIVES", seg("revives", [["on", "ON"], ["off", "OFF"]], S.revives ? "on" : "off", ro), S.win === "all" ? "" : "hide") +
-      row("ROUND TIMER", seg("timer", [[0, "OFF"], [5, "5"], [10, "10"], [15, "15"], [20, "20 MIN"]], S.timer, ro));
+      row("ROUND TIMER", seg("timer", [[0, "OFF"], [5, "5"], [10, "10"], [15, "15"], [20, "20 MIN"]], S.timer, ro)) +
+      row("COP VEHICLES", `<div class="vtog${ro ? " ro" : ""}${S.cops === "sandbox" ? " down" : ""}" data-k="cops">` +
+        `<button type="button" data-v="unlock" class="${S.cops !== "sandbox" ? "on" : ""}"><b>UNLOCK WITH WANTED LEVEL</b></button>` +
+        `<i class="vt" title="Switch"><b></b></i>` +
+        `<button type="button" data-v="sandbox" class="${S.cops === "sandbox" ? "on" : ""}"><b>SANDBOX · ALL FROM THE START</b></button></div>`);
     el.classList.toggle("compact", !!compact);
     if (!editable) { el.onclick = null; el.onchange = null; return; }
     el.onclick = e => {
+      const tog = e.target.closest(".vtog .vt, .vtog button");
+      if (tog) {
+        const v = tog.classList.contains("vt") ? (S.cops === "sandbox" ? "unlock" : "sandbox") : tog.dataset.v;
+        if (S.cops === v || (!S.cops && v === "unlock")) return;
+        this.K.audio.ui("click");
+        S.cops = v;
+        this.settingsUI(el, S, editable, onChange, compact);
+        onChange(S);
+        return;
+      }
       const b = e.target.closest(".seg button"); if (!b) return;
       const k = b.parentElement.dataset.k;
       let v = b.dataset.v;
@@ -220,6 +234,7 @@ export class MPUI {
       `<div class="fl"><span class="lab">AI COPS</span>${seg("ai", [["any", "ANY"], ["on", "ON"], ["off", "OFF"]], f.ai)}</div>` +
       `<div class="fl"><span class="lab">MODE</span>${seg("mode", [["any", "ANY"], ["lps", "LAST ONE"], ["all", "EVERYONE"]], f.mode)}</div>` +
       `<div class="fl"><span class="lab">TIMER</span>${seg("timer", [["any", "ANY"], ["on", "ON"], ["off", "OFF"]], f.timer)}</div>` +
+      `<div class="fl"><span class="lab">COP VEHICLES</span>${seg("cops", [["any", "ANY"], ["unlock", "UNLOCK"], ["sandbox", "SANDBOX"]], f.cops || "any")}</div>` +
       `<div class="fl">${chk("hideFull", "HIDE FULL")}${chk("notStarted", "NOT STARTED")}</div>`;
     const save = () => { Prefs.set("mpFilters", this.f); this.renderList(); };
     el.onclick = e => {
@@ -242,6 +257,8 @@ export class MPUI {
     if (f.mode !== "any" && i.win !== f.mode) return false;
     if (f.timer === "on" && !i.timer) return false;
     if (f.timer === "off" && i.timer) return false;
+    if (f.cops === "sandbox" && !i.sb) return false;
+    if (f.cops === "unlock" && i.sb) return false;
     if (f.hideFull && (i.n || 0) >= (i.max || 8)) return false;
     if (f.notStarted && i.phase !== "lobby") return false;
     return true;
@@ -256,7 +273,7 @@ export class MPUI {
     }
     el.innerHTML = L.map(l => {
       const i = l.info || {}, full = (i.n || 0) >= (i.max || 8);
-      const tags = [l.pub ? "" : `<span class="lock">PRIVATE</span>`, i.host ? "HOSTED BY " + esc(i.host) : "", i.phase === "game" ? `<span class="live">IN A ROUND</span>` : i.phase === "results" ? "RESULTS" : "", i.bots ? i.bots + " AI RACER" + (i.bots > 1 ? "S" : "") : ""].filter(Boolean).join(" · ");
+      const tags = [l.pub ? "" : `<span class="lock">PRIVATE</span>`, i.host ? "HOSTED BY " + esc(i.host) : "", i.phase === "game" ? `<span class="live">IN A ROUND</span>` : i.phase === "results" ? "RESULTS" : "", i.bots ? i.bots + " AI RACER" + (i.bots > 1 ? "S" : "") : "", i.sb ? "SANDBOX COPS" : ""].filter(Boolean).join(" · ");
       return `<div class="lob-row"><div class="ln"><b>${esc(l.name)}</b><em>${tags}</em></div>` +
         `<span>${i.n || 0} / ${i.max || 8}</span><span>${modeLabel(i)}</span><span>${i.ai ? "YES" : "NO"}</span><span>${i.timer ? i.timer + " MIN" : "OFF"}</span>` +
         `<button class="btn${full ? "" : " primary"}" data-join="${esc(l.id)}" ${full ? "disabled" : ""}><span>${full ? "FULL" : "JOIN"}</span></button></div>`;
@@ -446,10 +463,11 @@ export class MPUI {
     if (!this.vehBuilt) {
       this.vehBuilt = true;
       $("vehGroups").innerHTML = GROUPS.map(([g, list]) => `<div class="vgroup"><h4>${g}</h4><div class="vgrid">` +
-        list.map(t => `<button class="vcard" data-t="${t}"><b>${esc(UNITS[t].name)}</b><em>${CLS[VEH[t].cls]}</em></button>`).join("") + "</div></div>").join("");
+        list.map(t => `<button class="vcard" data-t="${t}"><b>${esc(UNITS[t].name)}</b><em>${CLS[VEH[t].cls]}</em><i class="lk"></i></button>`).join("") + "</div></div>").join("");
       $("vehGroups").addEventListener("click", e => { const b = e.target.closest(".vcard"); if (b) { this.K.audio.ui("click"); this.select(b.dataset.t); } });
     }
     const g = this.mp.game;
+    this.lockKey = null; this.updateLocks();
     $("vehNote").textContent = g && g.t < g.head ? "THE RACERS GET A HEAD START · PICK YOUR RIDE" : "R RESETS YOU · YOU CAN PICK AGAIN AFTER";
     this.K.showScreen("vehScreen");
     this.select(VEH[type] ? type : "cruiser");
@@ -463,14 +481,29 @@ export class MPUI {
     const bar = (l, x) => `<span>${l}</span><i class="bar" style="--v:${x.toFixed(3)}"><b></b></i>`;
     $("viStats").innerHTML = bar("SPEED", st.speed) + bar("ARMOUR", st.armour) + bar("HANDLING", st.handling) + bar("WEIGHT", st.weight);
     $("viAbil").innerHTML = [["Q", q], ["E", e]].map(([k, A]) => `<div><kbd>${k}</kbd><span><b>${A.name}</b><em>${A.desc}</em></span></div>`).join("");
-    $("viCtl").textContent = CONTROLS[v.cls] + "  ·  R RESET";
+    $("viCtl").textContent = CONTROLS[v.cls] + (v.cls === "gunship" ? "" : "  ·  MOUSE LOOK") + "  ·  CLICK / RIGHT-CLICK FIRE Q / E  ·  R RESET";
     this.lastSub = null;
     this.mp.previewType(t);
   }
+  /* Unlock-with-wanted-level: grey out what the stars haven't earned yet. */
+  updateLocks() {
+    const mp = this.mp, g = mp.game; if (!g) return false;
+    const sandbox = g.settings.cops === "sandbox", key = sandbox ? "sb" : "u" + mp.G.stars;
+    if (key === this.lockKey) return false;
+    this.lockKey = key;
+    document.querySelectorAll("#vehGroups .vcard").forEach(b => {
+      const t = b.dataset.t, ok = mp.copUnlocked(t);
+      b.classList.toggle("locked", !ok);
+      b.querySelector(".lk").textContent = ok ? "" : "★ " + UNITS[t].unlock;
+    });
+    $("vehStars").textContent = sandbox ? "SANDBOX · EVERYTHING UNLOCKED" : `WANTED LEVEL ★ ${mp.G.stars} · MORE UNLOCK AS IT RISES`;
+    return true;
+  }
   vehTick(g) {
-    const G = this.mp.G, left = g.head - g.t;
-    const sub = G.mode === "count" ? "AFTER THE COUNTDOWN" : left > 0 ? "HEAD START · " + Math.ceil(left) : "INTO THE CHASE";
-    if (sub !== this.lastSub) { this.lastSub = sub; $("spawnSub").textContent = sub; $("btnSpawn").disabled = G.mode !== "play" || left > 0; }
+    const changed = this.updateLocks();
+    const G = this.mp.G, left = g.head - g.t, locked = this.sel && !this.mp.copUnlocked(this.sel);
+    const sub = locked ? "UNLOCKS AT ★ " + UNITS[this.sel].unlock : G.mode === "count" ? "AFTER THE COUNTDOWN" : left > 0 ? "HEAD START · " + Math.ceil(left) : "INTO THE CHASE";
+    if (sub !== this.lastSub || changed) { this.lastSub = sub; $("spawnSub").textContent = sub; $("btnSpawn").disabled = G.mode !== "play" || left > 0 || locked; }
   }
   vehMsg(t) { $("spawnSub").textContent = t; this.lastSub = t; }
   closeVeh() { if ($("vehScreen").classList.contains("show")) this.K.showScreen(null); }
