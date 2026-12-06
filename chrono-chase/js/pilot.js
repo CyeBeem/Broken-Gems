@@ -597,12 +597,12 @@ export class Pilot {
         M.audio.whoosh(s.x, s.z, 1); return V > 0;
       }
       case "gun105": {
-        const c = this.gc;
+        const c = this.aim || this.gc;                  // where the crosshair is on screen
         P.shell(c.x + (Math.random() - 0.5) * 2, c.z + (Math.random() - 0.5) * 2, 1.7, 7, 30, u);
         M.audio.cannon(s.x, s.z, true); M.shake(0.25); return true;
       }
       case "gun25": {
-        const c = this.gc;
+        const c = this.aim || this.gc;
         const o = this.gunPort();
         for (let k = 0; k < 8; k++) P.round(u, c.x + (Math.random() - 0.5) * 7, c.z + (Math.random() - 0.5) * 7, 3, k % 2 === 0, o);
         M.fx.muzzle(o.x, o.y, o.z);

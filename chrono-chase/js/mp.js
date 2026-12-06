@@ -1315,18 +1315,29 @@ export class MP {
     const c = pl.gc, L = this.look, K = this.K;
     const pitch = clamp(1.2 + L.pitch * 0.75, 0.55, 1.5);             // from a shallow look to straight down
     // never so far out that the haze starts eating the city
-    const D = Math.min(110 * (this.gunZoom || 1), 1.05 / (K.scene.fog ? K.scene.fog.density : 0.0058)), y = this.K.city.surfaceAt(c.x, c.z, 999);
+    const D = Math.min(110 * (this.gunZoom || 1), 1.05 / (K.scene.fog ? K.scene.fog.density : 0.0058));
     this.G.focus = { x: c.x, z: c.z };
-    const want = { x: c.x - Math.sin(L.yaw) * Math.cos(pitch) * D, y: y + Math.sin(pitch) * D, z: c.z - Math.cos(L.yaw) * Math.cos(pitch) * D };
-    // never inside a tower: ride up over the roof
-    for (const b of K.city.walls(want.x, want.z, 8)) want.y = Math.max(want.y, b.h + 8);
+    // the camera rides high up at a fixed height over the street: panning
+    // across a tower doesn't zoom it in or out -- the roof just comes up
+    // closer, the way it would under a real long lens
+    const want = { x: c.x - Math.sin(L.yaw) * Math.cos(pitch) * D, y: Math.sin(pitch) * D, z: c.z - Math.cos(L.yaw) * Math.cos(pitch) * D };
+    for (const b of K.city.walls(want.x, want.z, 2)) want.y = Math.max(want.y, b.h + 3);     // (only ever inside a tower)
     const C = this.gunCam || (this.gunCam = Object.assign({}, want));
     const k = 1 - Math.exp(-14 * dt);
     C.x += (want.x - C.x) * k; C.y += (want.y - C.y) * k; C.z += (want.z - C.z) * k;
     const sh = K.cam.shakeAmt || 0;
     cam.position.set(C.x + (Math.random() - 0.5) * sh, C.y + (Math.random() - 0.5) * sh, C.z + (Math.random() - 0.5) * sh);
     cam.fov = 34; cam.updateProjectionMatrix();
-    v3.set(c.x, y, c.z); cam.lookAt(v3);
+    v3.set(c.x, 0, c.z); cam.lookAt(v3);
+    // the guns hit whatever the crosshair is on: the first roof (or the
+    // street) along the line of sight through the middle of the screen
+    let hx = c.x, hz = c.z;
+    const dx = c.x - C.x, dy = -C.y, dz = c.z - C.z, n = Math.ceil(Math.hypot(dx, dy, dz) / 1.5);
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, x = C.x + dx * t, z = C.z + dz * t;
+      if (C.y + dy * t < K.city.surfaceAt(x, z, 999)) { hx = x; hz = z; break; }
+    }
+    pl.aim = { x: hx, z: hz };
     K.cam.shakeAmt = Math.max(0, sh - dt * 3);
     return true;
   }
