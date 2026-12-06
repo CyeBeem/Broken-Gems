@@ -81,7 +81,7 @@ export const UNITS = {
   transport:    { unlock: 21, role: "layer", speed: 44, accel: 10, mass: 5.0, hp: 240, grip: 6,   react: 0.6,  name: "Transport" },
   mrap:         { unlock: 18, role: "gun",   speed: 40, accel: 9,  mass: 5.5, hp: 320, grip: 6,   react: 0.65, name: "MRAP" },
   apc:          { unlock: 25, role: "gun",   speed: 38, accel: 9,  mass: 6.0, hp: 380, grip: 5.5, react: 0.65, name: "APC" },
-  attackheli:   { unlock: 7,  role: "heli",  speed: 52, accel: 10, mass: 4,   hp: 300, rockets: true, name: "Attack Helicopter" },
+  attackheli:   { unlock: 7,  role: "heli",  speed: 58, accel: 10, mass: 4,   hp: 300, rockets: true, name: "Attack Helicopter" },
   ifv:          { unlock: 29, role: "gun",   speed: 36, accel: 8,  mass: 7.0, hp: 450, grip: 5,   react: 0.7,  cannon: true, name: "Fighting Vehicle" },
   mlrs:         { unlock: 31, role: "artillery", speed: 34, accel: 7, mass: 6, hp: 300, salvo: true, name: "Rocket Artillery" },
   tank:         { unlock: 33, role: "gun",   speed: 30, accel: 6,  mass: 12,  hp: 900, grip: 5,   react: 0.8,  cannon: true, main: true, name: "Battle Tank" },
