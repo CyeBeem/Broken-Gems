@@ -84,7 +84,7 @@ export class Post {
     const sw = Math.max(320, Math.floor(w * pr * this.scale)), sh = Math.max(180, Math.floor(h * pr * this.scale));
     this.r.setPixelRatio(pr);
     this.r.setSize(w, h, false);
-    const mk = (x, y, depth, samples = 0) => new THREE.WebGLRenderTarget(x, y, { type: this.type, depthBuffer: depth, samples,
+    const mk = (x, y, depth, samples = 0) => new THREE.WebGLRenderTarget(x, y, { type: this.type, depthBuffer: depth, stencilBuffer: depth, samples,
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.LinearSRGBColorSpace });
     this.disposeTargets();
     this.rtScene = mk(sw, sh, true, this.quality === "high" && this.r.capabilities.isWebGL2 ? 4 : 0);

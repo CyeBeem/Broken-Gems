@@ -420,6 +420,8 @@ kbd { font: 700 11px var(--ui); letter-spacing: .12em; color: var(--text); backg
 .ntag.caught b { color: var(--mute); border-color: var(--mute); }
 .ntag.mine b { background: var(--cyan); color: #000; }
 .ntag.edge b::before { content: "◀ "; }
+.ntag.edge.r b::before { content: none; }
+.ntag.edge.r b::after { content: " ▶"; }
 .ntag.tracked b { background: var(--red); color: #fff; }
 .ntag .hp { width: 46px; height: 3px; background: rgba(255, 255, 255, 0.15); }
 .ntag .hp i { display: block; height: 100%; background: var(--text); }
@@ -445,8 +447,11 @@ body.mp-nohud #mpTop { top: 24px; }
 #copLock { text-align: right; font: 600 12px var(--ui); letter-spacing: .18em; color: var(--mute); min-height: 1.2em; }
 #copLock b { color: var(--red); }
 body.role-police #copHud { display: block; }
+#miniMap { position: absolute; left: 34px; top: 34px; width: 190px; height: 190px; display: none; transform: rotateY(16deg) rotateX(-5deg); transform-origin: left top; pointer-events: none; }
+body.role-police.map-on #miniMap { display: block; animation: slideIn .3s; }
+body.mp-menu-open #miniMap { display: none; }
 body.role-police .corner.br, body.role-police .corner.tl, body.role-spec #hud { display: none; }
-body.role-spec #hud { display: none; }
+body.role-spec #hud, body.watch-other #hud { display: none; }
 #reticle { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); display: none; }
 #reticle i { position: absolute; background: rgba(255, 255, 255, 0.8); }
 #reticle i:nth-child(1) { left: 0; top: 59px; width: 40px; height: 2px; } #reticle i:nth-child(2) { right: 0; top: 59px; width: 40px; height: 2px; }

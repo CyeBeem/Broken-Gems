@@ -1297,7 +1297,7 @@ function syncSettings() {
 /* ── multiplayer ─────────────────────────────────────────────────────────── */
 const mp = new MP(G, {
   racerStep, setMode, showScreen, startCountdown, toMenu, smash, razeBuilding, frame, hurtUnit,
-  view, cam, input, audio, music, city, fx, post, scene, sky, carFill,
+  view, cam, input, audio, music, city, fx, post, scene, sky, carFill, ghostGeo,
   roadblockEvaded: () => G.onRoadblockEvaded(), resetRacer: at => resetRacer(at)
 });
 /* A fresh getaway car for a multiplayer round (everything but the city). */

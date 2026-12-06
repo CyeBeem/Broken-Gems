@@ -77,7 +77,7 @@ export class MP {
   /* ── the mouse: look around (and fire) as police or while watching ──── */
   mouseLooks() {
     const g = this.game;
-    return !!g && !this.menuOpen && ((g.myTeam === "police" && (this.copState === "drive" || this.copState === "reset")) || this.spectating());
+    return !!g && !this.menuOpen && ((g.myTeam === "police" && (this.copState === "drive" || this.copState === "reset")) || this.watching());
   }
   bindMouse() {
     const canvas = () => document.querySelector("canvas");
@@ -137,6 +137,9 @@ export class MP {
   }
   racerFree() { const g = this.game; return !!g && g.myTeam === "racer" && g.me.status === ST.FREE && !this.menuOpen; }
   spectating() { const g = this.game; return !!g && (g.myTeam === "spec" || (g.myTeam === "racer" && g.me.status === ST.OUT)); }
+  /* Busted and waiting on a revive: free to watch the others meanwhile. */
+  waiting() { const g = this.game; return !!g && g.myTeam === "racer" && g.me.status === ST.CAUGHT; }
+  watching() { return this.spectating() || this.waiting(); }
 
   /* ── session ────────────────────────────────────────────────────────── */
   async host(name, pub, settings) {
@@ -464,6 +467,7 @@ export class MP {
       camHook: null, camOpts: null, engineOff: false, camTarget: null, contacts: null });
     this.eff = {}; this.dyn = []; this.out = []; this.relay = []; this.lastClock = undefined;
     this.cars.clear(); this.puppets.clear(); this.recs.clear(); this.bumps.clear(); this.ctxs.clear();
+    if (this.self) { this.dropView(this.self); this.self = null; }
     this.menuOpen = false; this.pilot = null; this.deadUnit = null; this.copState = null; this.specIdx = 0;
     this.sendT = 0; this.gsT = 0; this.scT = 0; this.revT = 0; this.revFor = null; this.rbBits = 0; this.lastStop = null;
     const sp = r.spawns[this.myId] || Object.values(r.spawns)[0] || { x: 0, z: 0, yaw: 0 };
@@ -502,11 +506,12 @@ export class MP {
     P_.clear(); P_.net = null; P_.targetsFn = null; P_.noBuildingDamage = false;
     for (const C of this.cars.values()) this.dropView(C);
     for (const B of this.bots) this.dropView(B);
+    if (this.self) { this.dropView(this.self); this.self = null; }
     this.cars.clear(); this.bots = []; this.puppets.clear(); this.ctxs.clear(); this.recs.clear();
     K.city.resetDamage();
     Object.assign(G, { camHook: null, camOpts: null, engineOff: false, camTarget: null, stop: null, bust: 0, contacts: null, focus: null });
     K.view.group.visible = true; this.setPaint(null);
-    document.body.classList.remove("role-police", "role-spec", "role-racer", "gunship", "veh-open", "mp-menu-open", "arrest");
+    document.body.classList.remove("role-police", "role-spec", "role-racer", "gunship", "veh-open", "mp-menu-open", "arrest", "map-on", "watch-other");
     $("mpHud").classList.add("hidden"); $("tags").innerHTML = ""; this.tags.clear();
     $("count").classList.remove("show");
     ["reviveBox", "resetBox", "specBar"].forEach(id => $(id).classList.remove("show"));
@@ -736,7 +741,8 @@ export class MP {
       this.center("REVIVED", "BACK IN IT", "", 2.2);
       K.audio.chime("mission"); G.hud.callout("BACK IN IT", "good");
     } else if (s === ST.CAUGHT) {
-      this.center("BUSTED", "A TEAMMATE CAN REVIVE YOU: HOLD TAB NEXT TO YOUR CAR", "red", 4);
+      this.center("BUSTED", "A TEAMMATE CAN REVIVE YOU · A / D TO WATCH THE OTHERS", "red", 4);
+      this.specIdx = 0;
       K.audio.crash(1, G.car.x, G.car.z); K.cam.shake(0.9);
     } else if (s === ST.OUT) {
       this.center("BUSTED", "YOU'RE OUT · A / D TO WATCH THE OTHERS", "red", 4);
@@ -1449,11 +1455,12 @@ export class MP {
       if (C.view) {
         C.view.group.visible = C.status !== ST.OUT;
         C.view.sync(s, dt, { lightsUp: true });
+        this.xray(C.view, C.status);
       }
       if (C.status === ST.CAUGHT && Math.random() < dt * 5) this.K.fx.smokePuff(s.x, s.y + 1, s.z, 1, { c: 0.06, a: 0.5, s0: 0.8, s1: 3.5, life: 2, vy: 2.2 });
       if ((r.flags & F.BOOST) && Math.random() < dt * 14) this.K.fx.spark(s.x - Math.sin(s.yaw) * 2.2, s.y + 0.5, s.z - Math.cos(s.yaw) * 2.2, 2, null, [0.4, 0.8, 1]);
     }
-    for (const B of this.bots) if (B.view) { B.view.group.visible = B.E.status !== ST.OUT; B.view.sync(B.bot.car, dt, { lightsUp: true }); }
+    for (const B of this.bots) if (B.view) { B.view.group.visible = B.E.status !== ST.OUT; B.view.sync(B.bot.car, dt, { lightsUp: true }); this.xray(B.view, B.E.status); }
   }
 
   /* ── cars to look at ────────────────────────────────────────────────── */
@@ -1474,6 +1481,127 @@ export class MP {
     } catch (e) { console.warn("mp: car model", e); }
   }
   dropView(holder) { holder.dropped = true; if (holder.view) { this.K.scene.remove(holder.view.group); holder.view = null; } }
+  /* Watching someone else while busted: the main car model follows the
+     camera's car, so a second one keeps my own wreck where it is. */
+  selfShow(on, dt) {
+    const S = this.self || (on && this.game ? (this.self = {}, this.makeView(this.self, this.game.me.paint), this.self) : null);
+    if (!S || !S.view) return;
+    S.view.group.visible = !!on;
+    if (on) S.view.sync(this.ownCar, dt || 0.016, { lightsUp: true });
+  }
+  /* Police see getaway cars through walls: a red silhouette drawn only
+     where something stands in front of the car. Two passes over a shell a
+     touch bigger than the car: the first marks (in the stencil) wherever
+     the shell is in plain view; the second paints red where it's hidden
+     and not marked -- so the car's own insides never show through it. */
+  xrayMask() {
+    return this.xrayM || (this.xrayM = new THREE.MeshBasicMaterial({
+      colorWrite: false, depthWrite: false, transparent: true, depthFunc: THREE.LessEqualDepth,
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp
+    }));
+  }
+  xrayMat(caught) {
+    const key = caught ? "xrayC" : "xrayF";
+    if (this[key]) return this[key];
+    return this[key] = new THREE.ShaderMaterial({
+      stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+      stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp,
+      uniforms: { uColor: { value: new THREE.Color(caught ? 0x8a8a96 : 0xff2a44) }, uA: { value: caught ? 0.45 : 1 } },
+      vertexShader: `
+        varying vec3 vN; varying vec3 vV;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vN = normalize(mat3(modelMatrix) * normal);
+          vV = normalize(cameraPosition - wp.xyz);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }`,
+      fragmentShader: `
+        uniform vec3 uColor; uniform float uA;
+        varying vec3 vN; varying vec3 vV;
+        void main() {
+          float f = pow(1.0 - abs(dot(normalize(vN), vV)), 1.3);
+          gl_FragColor = vec4(uColor * (1.0 + f * 1.3), (0.5 + f * 0.5) * uA);
+        }`,
+      transparent: true, depthWrite: false, depthFunc: THREE.GreaterDepth, fog: false
+    });
+  }
+  xray(view, status) {
+    if (!view) return;
+    const on = !!this.game && this.game.myTeam === "police" && status !== ST.OUT;
+    if (!view.xray) {
+      if (!on || !this.K.ghostGeo) return;
+      const x = view.xray = new THREE.Group(), geo = this.K.ghostGeo;
+      const mask = new THREE.Mesh(geo, this.xrayMask()), red = x.red = new THREE.Mesh(geo, this.xrayMat(false));
+      mask.renderOrder = 11; red.renderOrder = 12; mask.frustumCulled = red.frustumCulled = false;
+      x.add(mask, red); x.scale.setScalar(1.07);
+      view.group.add(x);
+    }
+    view.xray.visible = on;
+    if (on) view.xray.red.material = this.xrayMat(status === ST.CAUGHT);
+  }
+  /* The police minimap: streets, cops, and every getaway car as a red
+     diamond -- pinned to the edge, pointing the way, when it's off the map. */
+  drawMap() {
+    const g = this.game, G = this.G, cv = $("miniMap"), pl = this.pilot;
+    const on = !!g && g.myTeam === "police" && !!pl && !pl.dead && !this.menuOpen && (this.copState === "drive" || this.copState === "reset");
+    document.body.classList.toggle("map-on", on);
+    if (!on || !cv) return;
+    const dpr = Math.min(2, devicePixelRatio || 1), S = Math.round((cv.clientWidth || 200) * dpr);
+    if (cv.width !== S) { cv.width = S; cv.height = S; }
+    const ctx = cv.getContext("2d"), H = S / 2, cls = pl.cls;
+    const c = cls === "gunship" && pl.gc ? pl.gc : pl.s;
+    const R = cls === "jet" ? 650 : cls === "air" ? 380 : cls === "gunship" || cls === "drone" ? 300 : 240;
+    const k = (H - 4) / R, h = this.viewYaw(), ch = Math.cos(h), sh = Math.sin(h);
+    const to = (x, z) => { const dx = x - c.x, dz = z - c.z; return [H + (-dx * ch + dz * sh) * k, H - (dx * sh + dz * ch) * k]; };
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, S, S);
+    ctx.fillStyle = "rgba(9, 8, 14, 0.82)"; ctx.fillRect(0, 0, S, S);
+    // streets: the grid, in world metres
+    ctx.save();
+    ctx.setTransform(-ch * k, -sh * k, sh * k, -ch * k, H, H);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.13)"; ctx.lineWidth = CITY.ROAD * 2;
+    const ext = R * 1.5;
+    ctx.beginPath();
+    for (let x = Math.ceil((c.x - ext) / P) * P; x <= c.x + ext; x += P) { ctx.moveTo(x - c.x, -ext); ctx.lineTo(x - c.x, ext); }
+    for (let z = Math.ceil((c.z - ext) / P) * P; z <= c.z + ext; z += P) { ctx.moveTo(-ext, z - c.z); ctx.lineTo(ext, z - c.z); }
+    ctx.stroke();
+    ctx.restore();
+    // cops: AI units small, players bigger
+    const players = new Set(this.puppets.values());
+    for (const u of G.police.units) {
+      if (u.gone || u.wreck || u.preview || u === pl.u) continue;
+      const [x, y] = to(u.x, u.z);
+      if (x < 0 || y < 0 || x > S || y > S) continue;
+      const r = (players.has(u) ? 3.2 : 2.2) * dpr;
+      ctx.fillStyle = players.has(u) ? "#4aa8ff" : "rgba(74, 168, 255, 0.6)";
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    // me: an arrow the way my vehicle points
+    {
+      const [x, y] = to(pl.s.x, pl.s.z);
+      ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(-Math.sin(pl.s.yaw) * ch + Math.cos(pl.s.yaw) * sh, Math.sin(pl.s.yaw) * sh + Math.cos(pl.s.yaw) * ch));
+      const r = 6 * dpr;
+      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.moveTo(0, -r * 1.3); ctx.lineTo(r * 0.85, r); ctx.lineTo(0, r * 0.45); ctx.lineTo(-r * 0.85, r); ctx.closePath(); ctx.fill();
+      ctx.restore();
+      if (cls === "gunship") { ctx.strokeStyle = "rgba(255,255,255,0.7)"; ctx.lineWidth = dpr; ctx.strokeRect(H - 5 * dpr, H - 5 * dpr, 10 * dpr, 10 * dpr); }
+    }
+    // the getaway cars
+    const pulse = 0.65 + 0.35 * Math.sin(performance.now() / 160), m = 9 * dpr;
+    for (const E of g.roster.values()) {
+      if (E.team !== "racer" || E.status === ST.OUT) continue;
+      const s = this.racerState(E); if (!s) continue;
+      let [x, y] = to(s.x, s.z);
+      const vx = x - H, vy = y - H, far = Math.max(Math.abs(vx), Math.abs(vy)), edge = far > H - m;
+      if (edge) { const t = (H - m) / far; x = H + vx * t; y = H + vy * t; }
+      const caught = E.status === ST.CAUGHT, r = (caught ? 4.5 : edge ? 7 : 6) * dpr;
+      ctx.globalAlpha = edge && !caught ? pulse : 1;
+      ctx.fillStyle = caught ? "#8a8a96" : "#ff2a44";
+      ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); ctx.fill();
+      if (!caught) { ctx.strokeStyle = "rgba(0,0,0,0.6)"; ctx.lineWidth = dpr; ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)"; ctx.lineWidth = dpr; ctx.strokeRect(0.5, 0.5, S - 1, S - 1);
+  }
 
   /* ── spectating ─────────────────────────────────────────────────────── */
   specList() {
@@ -1505,7 +1633,7 @@ export class MP {
       if (input.rewind) this.tapE = true;
       if (T.has("KeyR")) this.startReset();
     }
-    if (this.spectating()) {
+    if (this.watching()) {
       if (T.has("KeyA") || T.has("ArrowLeft")) this.specIdx--;
       if (T.has("KeyD") || T.has("ArrowRight")) this.specIdx++;
     }
@@ -1560,7 +1688,7 @@ export class MP {
     const now = performance.now() / 1000;
     this.smooth(dt, now);
     // whose eyes: my car, my police unit, the vehicle picker, or someone I'm watching
-    const spec = this.spectating();
+    const spec = this.watching();
     G.camTarget = null;
     if (g.myTeam === "police") {
       if (this.copState === "select") {
@@ -1581,10 +1709,15 @@ export class MP {
       }
     } else if (spec) {
       const list = this.specList();
+      // busted, waiting on a revive: your own car comes first in the list
+      if (this.waiting()) list.unshift({ name: "YOUR CAR", s: this.ownCar, team: "racer", own: true });
       const bar = $("specBar");
+      $("specLbl").textContent = this.waiting() ? "WAITING FOR A REVIVE" : "SPECTATING";
       if (list.length) {
         this.specIdx = ((this.specIdx % list.length) + list.length) % list.length;
         const T = list[this.specIdx];
+        this.selfShow(this.waiting() && !T.own, dt);
+        document.body.classList.toggle("watch-other", this.waiting() && !T.own);
         G.car = T.s || this.specProxy(T.u);
         G.camTarget = T.u || null;
         if (T !== this.lastSpec) { this.lastSpec = T; this.look = { yaw: 0, pitch: 0, idle: 9 }; }
@@ -1594,7 +1727,7 @@ export class MP {
         bar.classList.add("show");
       } else bar.classList.remove("show");
     }
-    if (g.myTeam === "racer" && !spec) { G.car = this.ownCar; G.camOpts = null; $("specBar").classList.remove("show"); }
+    if (g.myTeam === "racer" && !spec) { G.car = this.ownCar; G.camOpts = null; $("specBar").classList.remove("show"); this.selfShow(false); document.body.classList.remove("watch-other"); }
     if (spec || g.myTeam !== "racer") G.contacts = this.listen(G.car);
     K.view.group.visible = g.myTeam === "racer" && g.me.status !== ST.OUT && G.car === this.ownCar;
     if (g.myTeam === "racer" && g.me.status === ST.OUT) K.view.group.visible = false;
@@ -1604,6 +1737,7 @@ export class MP {
     if (this.flashT > 0) { this.flashT -= dt; $("mpFlash").style.opacity = clamp(this.flashT / 1.6, 0, 1).toFixed(3); }
     else if (this.flashT !== undefined) { this.flashT = undefined; $("mpFlash").style.opacity = 0; }
     this.drawTags();
+    this.drawMap();
     this.topBar();
   }
   topBar() {
@@ -1616,23 +1750,30 @@ export class MP {
   }
   drawTags() {
     const g = this.game, cam = this.K.cam.cam, W = innerWidth, H = innerHeight, box = $("tags");
-    const seen = new Set();
+    const seen = new Set(), placed = [];
     const iAmCop = g.myTeam === "police", spec = this.spectating();
     const show = (key, name, team, x, y, z, o) => {
       const d = Math.hypot(x - cam.position.x, z - cam.position.z);
       const mate = !spec && ((team === "racer" && g.myTeam === "racer") || (team === "police" && iAmCop));
-      const always = mate || (iAmCop && o.tracked);
+      const always = mate || (iAmCop && team === "racer");          // police always know where every getaway car is
       if (!always && d > (spec ? 260 : 180)) return;
       v3.set(x, y + 2.5, z).project(cam);
       const behind = v3.z > 1;
       let sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
       if (behind) { sx = W - sx; sy = H - sy; }
       const on = !behind && sx > 0 && sx < W && sy > 0 && sy < H;
-      if (!on) { if (!always) return; sx = clamp(sx, 50, W - 50); sy = behind ? H - 40 : clamp(sy, 70, H - 40); }
+      if (!on) { if (!always) return; sx = clamp(sx, 50, W - 50); sy = behind ? H - 40 : clamp(sy, 222, H - 40); }     // (clear of the stars and the timer up top)
+      // two cars close together: stack the tags instead of piling them up
+      for (let k = 0; k < 6; k++) {
+        const q = placed.find(q => Math.abs(q[0] - sx) < 86 && Math.abs(q[1] - sy) < 34);
+        if (!q) break;
+        sy = q[1] < 262 ? q[1] + 36 : q[1] - 36;            // (near the top of the screen, stack downwards)
+      }
+      placed.push([sx, sy]);
       seen.add(key);
       let el = this.tags.get(key);
       if (!el) { el = document.createElement("div"); el.innerHTML = "<b></b><em></em><span class='hp'><i></i></span>"; box.appendChild(el); this.tags.set(key, el); }
-      el.className = "ntag " + team + (o.caught ? " caught" : "") + (o.tracked && iAmCop ? " tracked" : "") + (!on ? " edge" : "");
+      el.className = "ntag " + team + (o.caught ? " caught" : "") + (o.tracked && iAmCop ? " tracked" : "") + (!on ? (sx > W / 2 ? " edge r" : " edge") : "");
       el.style.transform = `translate(${sx.toFixed(0)}px, ${sy.toFixed(0)}px) translate(-50%, -100%)`;
       const b = el.firstChild, em = el.children[1], hp = el.children[2];
       if (b.textContent !== name) b.textContent = name;
