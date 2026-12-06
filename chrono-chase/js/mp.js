@@ -34,8 +34,8 @@ const NID_BOT = 50000, NID_PLAYER = 60000;
 /* AI racers take bright, easy-to-follow colours first. */
 const BOT_PAINTS = [0x1450d8, 0xe0a414, 0x12a35a, 0xe0601a, 0x8a1fc2, 0x0fb5b5, 0xd0247a, 0x7ac70c, 0x5aa8f0, 0xdcdce4];
 const BOT_NAMES = ["VIPER", "GHOST", "BLITZ", "NOVA", "RIOT", "EMBER", "JINX", "HAVOC"];
-export const DEFAULTS = { win: "lps", revives: true, timer: 10, cops: "unlock" };
-const copsSetting = v => v === "sandbox" ? "sandbox" : "unlock";
+export const DEFAULTS = { win: "lps", revives: true, timer: 10, cops: "sandbox" };
+const copsSetting = v => v === "unlock" ? "unlock" : "sandbox";
 export const ST = { FREE: 0, CAUGHT: 1, OUT: 2, WAIT: 3 };
 const HOST_ONLY = new Set(["bump", "heat", "caught", "rev", "wk"]);
 const GOALS = { block: F2.GOAL_BLOCK, pin: F2.GOAL_PIN, spin: F2.GOAL_BLOCK | F2.GOAL_PIN };
@@ -294,7 +294,7 @@ export class MP {
     const R = this.room; if (!R) return;
     R.settings = { win: S.win, revives: S.revives, timer: S.timer, cops: copsSetting(S.cops) };
     R.pub = !!S.pub;
-    Prefs.set("mpSettings", { ...R.settings, pub: R.pub });
+    Prefs.set("mpSettings", { ...R.settings, pub: R.pub, v: 2 });
     this.sendRoom(); this.beat();
   }
   setShowCode(v) { if (this.room) { this.room.showCode = !!v; this.sendRoom(); } }

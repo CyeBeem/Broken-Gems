@@ -157,17 +157,17 @@ export class MPUI {
       row("WIN CONDITION", seg("win", [["lps", "LAST ONE STANDING"], ["all", "EVERYONE CAUGHT"]], S.win, ro)) +
       row("REVIVES", seg("revives", [["on", "ON"], ["off", "OFF"]], S.revives ? "on" : "off", ro), S.win === "all" ? "" : "hide") +
       row("ROUND TIMER", seg("timer", [[0, "OFF"], [5, "5"], [10, "10"], [15, "15"], [20, "20 MIN"]], S.timer, ro)) +
-      row("COP VEHICLES", `<div class="vtog${ro ? " ro" : ""}${S.cops === "sandbox" ? " down" : ""}" data-k="cops">` +
-        `<button type="button" data-v="unlock" class="${S.cops !== "sandbox" ? "on" : ""}"><b>UNLOCK WITH WANTED LEVEL</b></button>` +
+      row("COP VEHICLES", `<div class="vtog${ro ? " ro" : ""}${S.cops !== "unlock" ? " down" : ""}" data-k="cops">` +
+        `<button type="button" data-v="unlock" class="${S.cops === "unlock" ? "on" : ""}"><b>UNLOCK WITH WANTED LEVEL</b></button>` +
         `<i class="vt" title="Switch"><b></b></i>` +
-        `<button type="button" data-v="sandbox" class="${S.cops === "sandbox" ? "on" : ""}"><b>SANDBOX · ALL FROM THE START</b></button></div>`);
+        `<button type="button" data-v="sandbox" class="${S.cops !== "unlock" ? "on" : ""}"><b>SANDBOX · ALL FROM THE START</b></button></div>`);
     el.classList.toggle("compact", !!compact);
     if (!editable) { el.onclick = null; el.onchange = null; return; }
     el.onclick = e => {
       const tog = e.target.closest(".vtog .vt, .vtog button");
       if (tog) {
-        const v = tog.classList.contains("vt") ? (S.cops === "sandbox" ? "unlock" : "sandbox") : tog.dataset.v;
-        if (S.cops === v || (!S.cops && v === "unlock")) return;
+        const v = tog.classList.contains("vt") ? (S.cops !== "unlock" ? "unlock" : "sandbox") : tog.dataset.v;
+        if (S.cops === v || (!S.cops && v === "sandbox")) return;
         this.K.audio.ui("click");
         S.cops = v;
         this.settingsUI(el, S, editable, onChange, compact);
@@ -195,7 +195,11 @@ export class MPUI {
 
   /* ── create ─────────────────────────────────────────────────────────── */
   openCreate() {
-    const S = this.createS = Object.assign({ ...DEFAULTS, pub: true }, Prefs.get("mpSettings", {}));
+    // settings saved before sandbox became the default carry "unlock" only
+    // because it was the old default: drop it
+    const saved = Object.assign({}, Prefs.get("mpSettings", {}));
+    if (saved.v !== 2) delete saved.cops;
+    const S = this.createS = Object.assign({ ...DEFAULTS, pub: true }, saved, { v: 2 });
     $("mcName").value = Prefs.get("mpLobbyName", "") || this.mp.myName + "'S GAME";
     this.settingsUI($("mcSettings"), S, true, s => Prefs.set("mpSettings", s), false);
     $("mcMsg").textContent = "";
@@ -488,7 +492,7 @@ export class MPUI {
   /* Unlock-with-wanted-level: grey out what the stars haven't earned yet. */
   updateLocks() {
     const mp = this.mp, g = mp.game; if (!g) return false;
-    const sandbox = g.settings.cops === "sandbox", key = sandbox ? "sb" : "u" + mp.G.stars;
+    const sandbox = g.settings.cops !== "unlock", key = sandbox ? "sb" : "u" + mp.G.stars;
     if (key === this.lockKey) return false;
     this.lockKey = key;
     document.querySelectorAll("#vehGroups .vcard").forEach(b => {
