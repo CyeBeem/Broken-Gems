@@ -653,7 +653,7 @@ export class MP {
         mp.emit("fx", { to: E.nid, kind: "zap", d: { dmg: n, t: 0.25 } });
       };
       g.knock = mine ? G.knock : () => {};
-      g.lockWarn = (by, s, name, w) => { if (mine) G.police.recvLock(by, s, name, w); else if (!bot) mp.emit("lk", { to: E.nid, by, s, name, w }); };
+      g.lockWarn = (by, s, name, w) => { mp.paint(E.nid, by, s); if (mine) G.police.recvLock(by, s, name, w); else mp.emit("lk", { to: E.nid, by, s, name, w }); };
       C.g = g; C.mine = mine; C.bot = bot;
       this.ctxs.set(E.nid, C);
     }
@@ -825,7 +825,7 @@ export class MP {
     if (!g) return;
     switch (e.k) {
       case "w": case "s": case "b": case "c": case "r": case "m": case "mx": P_.remoteShot(e.k, d); break;
-      case "lk": if (d.to === this.myNid && g.myTeam === "racer") P_.recvLock(d.by, d.s, d.name, d.w); break;
+      case "lk": this.paint(d.to, d.by, d.s); if (d.to === this.myNid && g.myTeam === "racer") P_.recvLock(d.by, d.s, d.name, d.w); break;
       case "dyn":
         for (const a of d.add || []) {
           if (K.city.dynamic.some(x => x.id === a.id)) continue;
@@ -1149,6 +1149,23 @@ export class MP {
       camYaw: () => mp.pilot && mp.pilot.cls === "gunship" ? mp.look.yaw : mp.viewYaw()
     };
   }
+  /* Who is locked on to whom, from everyone's "lk" calls: a car another cop
+     has a full lock on is "painted", and deployed artillery anywhere can
+     shoot at it off that lock. */
+  paint(to, by, s) {
+    const g = this.game; if (!g || !to || by === this.myNid) return;
+    const P = g.painted || (g.painted = new Map());
+    let m = P.get(to);
+    if (s === 2) { if (!m) P.set(to, m = new Map()); m.set(by, performance.now() / 1000); }
+    else if (m) m.delete(by);
+  }
+  isPainted(nid) {
+    const m = this.game && this.game.painted && this.game.painted.get(nid);
+    if (!m) return false;
+    const now = performance.now() / 1000;
+    for (const [by, at] of m) { if (now - at < 1.6) return true; m.delete(by); }
+    return false;
+  }
   /* Free getaway cars, as lock targets. */
   racerList() {
     const out = [], g = this.game;
@@ -1158,7 +1175,7 @@ export class MP {
       const s = this.racerState(E); if (!s) continue;
       const B = E.bot && this.bots.find(b => b.E === E), C = this.cars.get(E.nid);
       const tracked = B ? (B.eff && B.eff.track > 0) : !!(C && C.tracked);
-      out.push({ nid: E.nid, name: E.name, x: s.x, y: s.y || 0, z: s.z, vx: s.vx, vz: s.vz, tracked });
+      out.push({ nid: E.nid, name: E.name, x: s.x, y: s.y || 0, z: s.z, vx: s.vx, vz: s.vz, tracked, painted: this.isPainted(E.nid) });
     }
     return out;
   }
@@ -1168,8 +1185,11 @@ export class MP {
     // can look anywhere, so that's what aims
     const view = this.viewYaw();
     let best = null, bs = 1e9;
+    // deployed artillery: a car another cop is locked on to, from anywhere
+    const far = pl.deployed && pl.cls === "car";
     for (const L of this.racerList()) {
       const d = Math.hypot(L.x - s.x, L.z - s.z);
+      if (far && L.painted && d > range) { const sc = 1e6 + d; if (sc < bs) { bs = sc; best = L; } continue; }
       if (d > range) continue;
       const off = Math.abs(wrapAngle(Math.atan2(L.x - s.x, L.z - s.z) - view));
       if (!air && off > 1.4 && d > 18) continue;

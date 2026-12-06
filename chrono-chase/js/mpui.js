@@ -539,7 +539,7 @@ export class MPUI {
     if (pl.lockNeed) {
       const T = S && pl.M.racerByNid(S.nid);
       txt = !S || !T ? (L ? `<b>${esc(L.name)}</b> NOT IN SIGHT` : "NO TARGET IN RANGE")
-        : S.t >= S.need && !S.lost ? `LOCKED ON <b>${esc(T.name)}</b> ${dist(T)}` : `LOCKING <b>${esc(T.name)}</b> ${Math.round(Math.min(1, S.t / S.need) * 100)}%`;
+        : S.t >= S.need && !S.lost ? `LOCKED ON <b>${esc(T.name)}</b> ${dist(T)}${S.borrowed ? " · VIA ANOTHER COP" : ""}` : `LOCKING <b>${esc(T.name)}</b> ${Math.round(Math.min(1, S.t / S.need) * 100)}%`;
     }
     if (pl.pullUp) txt = "<b>PULL UP</b> · " + txt;
     set("lock", txt, v => { $("copLock").innerHTML = v; });

@@ -87,7 +87,7 @@ export const ABIL = {
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
   salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
-  deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace: reload twice as fast, and shells home in while the car holds its line (toggle)" },
+  deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace: reload twice as fast, shells home in while the car holds its line, and fire from anywhere at a car another cop is locked on to (toggle)" },
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
   bombs:       { name: "MISSILE", cd: 8, range: 320, desc: "Locked on: a homing missile. No lock: six bombs on your path" },
   gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
@@ -207,7 +207,8 @@ export class Pilot {
   }
   /* Deployed artillery: its shells home in a little, while the car holds its heading. */
   shellSeek(L, ox, oz) {
-    if (!this.deployed || !L || Math.hypot(L.vx || 0, L.vz || 0) < 4) return null;
+    // a lock borrowed from another cop: no homing, just where it'll be
+    if (!this.deployed || !L || (this.seek && this.seek.borrowed) || Math.hypot(L.vx || 0, L.vz || 0) < 4) return null;
     return { tgt: L.nid, dir: Math.atan2(L.vx, L.vz), ox, oz };
   }
   /* Top speed against the getaway car being chased (the one locked on to,
@@ -429,7 +430,7 @@ export class Pilot {
     const seeker = !!LOCK_T[id], L = seeker ? this.lockedOn() : this.lock, inRange = r => L && Math.hypot(L.x - s.x, L.z - s.z) <= r;
     const need = r => {
       if (seeker && !L) { this.denyWhy = this.seek ? "LOCKING ON..." : "NO LOCK"; return false; }
-      if (!inRange(r)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
+      if (!inRange(r) && !(seeker && this.seek && this.seek.borrowed)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
       return true;
     };
     const grid = yaw => Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
@@ -696,7 +697,9 @@ export class Pilot {
     const M = this.M, s = this.s, L = this.lock;
     let range = 0;
     for (const k of ["q", "e"]) if (LOCK_T[this.v[k]]) range = Math.max(range, ABIL[this.v[k]].range || 0);
-    const inSight = T => {
+    // deployed artillery can work off another cop's lock, from anywhere
+    const borrow = T => this.cls === "car" && this.deployed && T && T.painted;
+    const own = T => {
       if (!T) return false;
       const view = M.camYaw ? M.camYaw() : s.yaw, d = Math.hypot(T.x - s.x, T.z - s.z);
       if (d > range * 1.05) return false;
@@ -707,16 +710,18 @@ export class Pilot {
       if (this.cls === "car" && T.tracked) return true;
       return sight(M.city, s.x, s.y + (this.cls === "car" ? (this.u.hgt || 2) : -0.5), s.z, T.x, (T.y || 0) + 0.8, T.z);
     };
+    const inSight = T => own(T) || borrow(T);
     // the seeker stays on the car it's working on while that car stays in sight
     let S = this.seek;
     if (S) {
-      if (inSight(M.racerByNid(S.nid))) { S.t += dt; S.lost = 0; }
+      const T = M.racerByNid(S.nid);
+      if (inSight(T)) { S.t += dt; S.lost = 0; S.borrowed = !own(T); }
       else {
         S.lost += dt;
         if (S.lost > 0.35) { if (S.t >= S.need) { M.say("LOCK LOST", "bad"); M.audio.beep && M.audio.beep(420, 0.18, 0.35); } this.seek = S = null; }
       }
     }
-    if (!S && L && inSight(L)) S = this.seek = { nid: L.nid, name: L.name, t: 0, lost: 0, beepT: 0, need: this.lockNeed };
+    if (!S && L && inSight(L)) S = this.seek = { nid: L.nid, name: L.name, t: 0, lost: 0, beepT: 0, need: this.lockNeed, borrowed: !own(L) };
     if (!S || S.lost) return;
     if (S.t >= S.need) { if (!S.done) { S.done = true; M.audio.beep && M.audio.beep(1760, 0.22, 0.4); } return; }
     S.beepT -= dt;
