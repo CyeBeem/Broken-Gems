@@ -12,6 +12,7 @@ import { UNITS, AIR_ROLES, CITY, CAR, SKILLS } from "./config.js";
 import { clamp, lerp, damp, wrapAngle, smooth, rng } from "./util.js";
 import { vehicleTemplate, instantiate } from "./assets.js";
 import { vaMaterial, vaMaterialFor } from "./materials.js";
+import { Ordnance, MEGA } from "./ordnance.js";
 
 const P = CITY.PITCH, R = CITY.ROAD;
 const POLICE_LIGHTS = new Set(["cruiser", "interceptor", "suv", "pickup", "van", "moto", "unmarked", "hatchback", "highway",
@@ -445,6 +446,7 @@ export class Police {
     if (u.role === "gunship") return { x: u.x - lx * 3, y: y - 2.5, z: u.z - lz * 3, k: "gun" };
     if (AIR_ROLES.has(u.role)) { const side = this.podSide = -(this.podSide || 1); return { x: u.x + fx * 1.2 + lx * side * 1.7, y: y - 0.9, z: u.z + fz * 1.2 + lz * side * 1.7, k: "rocket" }; }
     const a = u.aim ?? u.yaw;
+    if (u.def && u.def.salvo) { const r = this.ord.take(u); if (r) return { x: r.x, y: r.y, z: r.z, k: "mrl" }; }
     if (u.def && u.def.salvo) return { x: u.x - fx * u.len * 0.15 + lx * (this.r() - 0.5) * 1.4, y: y + (u.hgt || 2.4) + 0.4, z: u.z - fz * u.len * 0.15 + lz * (this.r() - 0.5) * 1.4, k: "arty" };
     const t = this.barrelTip(u);
     if (t) return { x: t.x, y: t.y, z: t.z, k: "arty" };
@@ -454,6 +456,8 @@ export class Police {
      adjusting onto where that car will be, as long as it holds the heading
      it had when the shell went up. */
   shell(x, z, delay, radius, damage, from, o, seek) {
+    // (a rocket fired on another machine still leaves the tube here)
+    if (o && o.k === "mrl" && from) this.ord.take(from);
     o = o || this.shellFrom(from);
     const sy = this.g.city.surfaceAt(x, z, 999);
     if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0, o: o ? [o.x, o.y, o.z, o.k, o.vx || 0, o.vz || 0] : 0, sk: seek || 0 });
@@ -462,6 +466,13 @@ export class Police {
     if (o) {
       const fx = this.g.fx;
       if (o.k === "rocket" || o.k === "arty") { fx.muzzle(o.x, o.y, o.z); fx.smokePuff(o.x, o.y, o.z, 2, { s0: 0.6, s1: 3, life: 1.2, c: 0.35, a: 0.45, spread: 0.6, vy: 1 }); }
+      if (o.k === "mrl") {
+        // each rocket off the rails on its own: a flash, a gout of smoke, a roar
+        fx.muzzle(o.x, o.y, o.z);
+        fx.smokePuff(o.x, o.y, o.z, 4, { s0: 0.8, s1: 4.5, life: 1.8, c: 0.4, a: 0.55, spread: 1.2, vy: 0.8 });
+        this.g.audio && this.g.audio.whoosh && this.g.audio.whoosh(o.x, o.z, 1.3);
+      }
+      if (o.k === "mega") this.g.audio && this.g.audio.whoosh && this.g.audio.whoosh(o.x, o.z, 0.8);
       if (o.k === "gun") fx.muzzle(o.x, o.y, o.z);
     }
   }
@@ -471,7 +482,11 @@ export class Police {
     if (o.k === "bomb") {
       // released with the jet's speed: carries forward, falls faster and faster
       out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = o.y + (ty - o.y) * k * k;
-    } else if (o.k === "arty") {
+    } else if (o.k === "mega") {
+      // the heavy bomb: slips off and falls, slowly, almost straight down
+      const e = k * (0.3 + 0.7 * k);
+      out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = o.y + (ty + MEGA.len * 0.5 - o.y) * e;
+    } else if (o.k === "arty" || o.k === "mrl") {
       const H = clamp(Math.hypot(tx - o.x, tz - o.z) * 0.28, 12, 110);
       out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = lerp(o.y, ty, k) + H * 4 * k * (1 - k);
     } else {
@@ -511,6 +526,8 @@ export class Police {
   // ── homing missiles ─────────────────────────────────────────────────────
   /* Off the launch rails: helicopter pods, under a jet's wing. */
   missileFrom(u) {
+    const r = this.ord.take(u);
+    if (r) return r;
     const y = u.y || 0, fx = Math.sin(u.yaw), fz = Math.cos(u.yaw), lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw);
     const side = this.podSide = -(this.podSide || 1);
     if (u.role === "jet") return { x: u.x + lx * side * 2.4, y: y - 0.8, z: u.z + lz * side * 2.4 };
@@ -573,8 +590,10 @@ export class Police {
     const ox = s.x, oy = s.y, oz = s.z;
     s.x += s.dx * s.v * dt; s.y += s.dy * s.v * dt; s.z += s.dz * s.v * dt;
     // flame and a hot point; the smoke it leaves stays where it was laid
-    fx.rib.add([{ x: s.x - s.dx * 3, y: s.y - s.dy * 3, z: s.z - s.dz * 3, a: 0.15, w: 0.4 }, { x: s.x, y: s.y, z: s.z, a: 1, w: 1 }], 0.32, 4, 2.2, 0.8, 1);
-    fx.glow.add({ x: s.x, y: s.y, z: s.z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 1.7, s1: 1.4, r: 4, g: 2.4, b: 1, a: 1, shape: 0 });
+    // (from the tail: the missile's body shows in front of its flame)
+    const tl = s.big ? 1.7 : 0.9, tx = s.x - s.dx * tl, ty = s.y - s.dy * tl, tz = s.z - s.dz * tl;
+    fx.rib.add([{ x: tx - s.dx * 3, y: ty - s.dy * 3, z: tz - s.dz * 3, a: 0.15, w: 0.4 }, { x: tx, y: ty, z: tz, a: 1, w: 1 }], 0.32, 4, 2.2, 0.8, 1);
+    fx.glow.add({ x: tx, y: ty, z: tz, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 1.1, s1: 0.9, r: 4, g: 2.4, b: 1, a: 1, shape: 0 });
     if (Math.random() < 0.8) fx.smokePuff(ox, oy, oz, 1, { s0: 0.4, s1: 2.6, life: 1.6, c: 0.42, a: 0.3, spread: 0.12, vy: 0.3 });
     // proximity fuse -- decided by the machine in charge of that car; everyone else hears about it
     if (T && !s.lost && (this.ownsFn ? this.ownsFn(s.tgt) : true)) {
@@ -1161,10 +1180,11 @@ export class Police {
     if (u.fireT > 0 || u.dist > 260) return;
     if (u.h.barrel) raiseBarrel(u.h.barrel, 0.6);
     if (u.type === "mlrs") {
-      // a salvo walked along where the player is heading
-      for (let k = 0; k < 6; k++) {
-        const t = 2.2 + k * 0.35;
-        this.shell(p.x + p.vx * t + (this.r() - 0.5) * 8, p.z + p.vz * t + (this.r() - 0.5) * 8, t, 5.5, 22, u);
+      // a salvo walked along where the player is heading, the rockets
+      // leaving their tubes one after another
+      for (let k = 0; k < 8; k++) {
+        const t = 2.2 + k * 0.3, gap = k * 0.26, ox = (this.r() - 0.5) * 8, oz = (this.r() - 0.5) * 8, tx = p.x + p.vx * t + ox, tz = p.z + p.vz * t + oz;
+        this.queue(gap, () => { if (!u.gone && !u.wreck) this.shell(tx, tz, t - gap, 5.5, 17, u); });
       }
       u.fireT = 9 + this.r() * 3;
     } else {
@@ -1524,6 +1544,7 @@ export class Police {
     o.position.set(u.x, u.y, u.z);
     o.rotation.order = "YXZ";
     o.rotation.set(u.tilt ? u.tilt.x : 0, u.yaw, u.tilt ? u.tilt.z : 0);
+    this.ord.step(u, dt || 0);
     // the searchlight turns to face where it's shining; the beam starts at its lens
     const sp = u.h.spotlight;
     if (sp) {
@@ -1646,6 +1667,11 @@ export class Police {
   shotsStep(dt, cdt, p) {
     const fx = this.g.fx;
     this.incoming = null;
+    if (this.queued && this.queued.length) {
+      const due = [];
+      this.queued = this.queued.filter(q => (q.t -= cdt) > 0 || (due.push(q), false));
+      for (const q of due) q.fn();
+    }
     this.shots = this.shots.filter(s => {
       if (s.kind === "missile") return this.missileStep(s, cdt, p);
       if (s.kind === "shell") {
@@ -1659,6 +1685,12 @@ export class Police {
           return true;
         }
         const sy = this.g.city.surfaceAt(s.x, s.z, 999);
+        if (s.o && s.o.k === "mega") {
+          // the heavy bomb: a ring of blasts round the big one, the ground shaking for blocks
+          for (let i = 0; i < 7; i++) { const a = i / 7 * Math.PI * 2, r = s.radius * 0.55; fx.explosion(s.x + Math.cos(a) * r, sy, s.z + Math.sin(a) * r, 2.2); }
+          fx.smokePuff(s.x, sy + 4, s.z, 10, { s0: 6, s1: 26, life: 5, c: 0.12, a: 0.6, spread: s.radius * 0.6, vy: 7 });
+          this.g.shake && this.g.shake(1.6);
+        }
         fx.explosion(s.x, sy, s.z, s.radius / 6);
         this.g.audio && this.g.audio.explode(s.x, s.z, s.radius / 6);
         this.blast(s.x, s.z, s.radius, s.damage, p, sy, s.from ? s.from.nid || 0 : 0);
@@ -1712,6 +1744,7 @@ export class Police {
       for (const b of this.g.city.walls(s.x, s.z, 0.3, _walls)) if (s.y < (b.h ?? 99) && s.y > (b.base || 0) - 0.5) { fx.spark(s.x, s.y, s.z, 3); return false; }
       return s.t > 0;
     });
+    this.ord.draw(this.shots, (s, k, out) => this.shellAt(s, k, out));
     this.alertStep(dt);
   }
   shellSeek(s, dt, p) {
@@ -1730,7 +1763,7 @@ export class Police {
   drawShell(s, fx) {
     const k = clamp(1 - s.t / s.T, 0, 1), P = this.shellAt(s, k, {}), o = s.o, T = s.trail;
     T.push({ x: P.x, y: P.y, z: P.z });
-    const keep = o.k === "rocket" || o.k === "arty" ? 14 : o.k === "gun" ? 6 : 8;
+    const keep = o.k === "rocket" || o.k === "arty" || o.k === "mrl" ? 14 : o.k === "gun" ? 6 : o.k === "mega" ? 0 : 8;
     if (T.length > keep) T.shift();
     if (T.length > 1) {
       const pts = T.map((q, i) => ({ x: q.x, y: q.y, z: q.z, a: (i + 1) / T.length, w: 0.3 + 0.7 * (i + 1) / T.length }));
@@ -1738,10 +1771,13 @@ export class Police {
       else if (o.k === "gun") fx.rib.add(pts, 0.5, 3.2, 2.2, 1.0, 1);
       else fx.rib.add(pts, 0.42, 3, 1.5, 0.5, 1);
     }
+    if (o.k === "mega") { if (Math.random() < 0.3) fx.smokePuff(P.x, P.y + MEGA.len * 0.5, P.z, 1, { s0: 1.2, s1: 4, life: 1.2, c: 0.5, a: 0.18, spread: 1, vy: 2 }); return; }
     // the head: a hot point (a dark casing for a bomb)
     const hot = o.k === "bomb" ? [0.9, 0.5, 0.3, 0.35, 0.5] : o.k === "gun" ? [4, 3, 1.6, 1, 0.9] : [4, 2.2, 0.8, 1, 1.1];
-    fx.glow.add({ x: P.x, y: P.y, z: P.z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: hot[4], s1: hot[4] * 0.8, r: hot[0], g: hot[1], b: hot[2], a: hot[3], shape: 0 });
-    if ((o.k === "rocket" || o.k === "arty") && Math.random() < 0.45) fx.smokePuff(P.x, P.y, P.z, 1, { s0: 0.5, s1: 2.4, life: 0.9, c: 0.4, a: 0.32, spread: 0.2, vy: 0.4 });
+    // (a rocket's flame at its tail, so the body shows in front of it)
+    const H = (o.k === "mrl" || o.k === "rocket") && T.length > 1 ? T[T.length - 2] : P;
+    fx.glow.add({ x: H.x, y: H.y, z: H.z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: hot[4], s1: hot[4] * 0.8, r: hot[0], g: hot[1], b: hot[2], a: hot[3], shape: 0 });
+    if ((o.k === "rocket" || o.k === "arty" || o.k === "mrl") && Math.random() < 0.45) fx.smokePuff(P.x, P.y, P.z, 1, { s0: 0.5, s1: 2.4, life: 0.9, c: 0.4, a: 0.32, spread: 0.2, vy: 0.4 });
   }
   blast(x, z, r, dmg, p, y = 0, by = 0) {
     for (const T of this.hitTargets(p)) {
@@ -1905,6 +1941,10 @@ export class Police {
     this.roadblockStep(0, { x: 0, z: 0, vx: 0, vz: 0 });
     this.ctxId = undefined;
   }
+  /* Missiles and rockets you can see (racks, in flight), built on first use. */
+  get ord() { return this._ord || (this._ord = new Ordnance(this.g.scene)); }
+  /* Do this a moment from now (game time): a salvo's rockets one by one. */
+  queue(t, fn) { (this.queued || (this.queued = [])).push({ t, fn }); }
   /* A shot fired on another machine: play it here too (and don't send it back). */
   remoteShot(k, d) {
     const net = this.net; this.net = null;
@@ -1915,7 +1955,7 @@ export class Police {
         this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: d.t || 0.8, dmg: d.dmg, color: d.color, u: d.u || 0 });
         const now = performance.now();
         if (!(this.lastBurst > now - 160)) { this.lastBurst = now; this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(d.x, d.z, 4); }
-      } else if (k === "m") this.addMissile(d);
+      } else if (k === "m") { const u = this.byNid(d.u); if (u) this.ord.take(u); this.addMissile(d); }
       else if (k === "mx") {
         const s = this.shots.find(q => q.kind === "missile" && q.id === d.id);
         if (s) { this.shots = this.shots.filter(q => q !== s); this.missileBoom(s, d.x, d.y, d.z, null, false); }

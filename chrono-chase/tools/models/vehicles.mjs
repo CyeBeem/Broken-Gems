@@ -1023,16 +1023,18 @@ function mlrs() {
   for (const s of [-1, 1]) b.put("metal_dark", box(0.08, 0.25, 3.4), X().t(s * (W / 2 - 0.05), 1.0, r + 2.0));
   headlamps(b, f + 0.06, 1.2, [0.9, -0.9], "rect", 0.25, 0.1);
   taillamps(b, r + 0.18, 1.05, [1.0, -1.0], 0.15, 0.1);
-  // launcher: turntable on the deck, pod on a hinge; the game raises it to fire
+  // launcher: turntable on the deck, pod hinged at its back end with the
+  // tube mouths at the front -- the game raises the front to fire, so the
+  // tubes point up and away, never at the road
   const t = root.child("turret", [0, 1.35, -1.6]);
   t.put("metal_dark", cylinder(0.85, 0.9, 0.3, 16), X().t(0, 0.05, 0));
-  t.put("metal_dark", box(0.5, 0.4, 0.6), X().t(0, 0.2, 1.1));                                // hinge block
-  const bn = t.child("barrel", [0, 0.2, 1.2]);
-  bn.put(P, roundBox(2.1, 1.0, 3.2, 0.05, 1), X().t(0, 0.5, -1.6));
-  bn.put("metal_dark", box(2.14, 0.06, 3.0), X().t(0, 0.5, -1.6));                             // pod seam
+  t.put("metal_dark", box(0.5, 0.4, 0.6), X().t(0, 0.2, -1.7));                               // hinge block
+  const bn = t.child("barrel", [0, 0.2, -1.8]);
+  bn.put(P, roundBox(2.1, 1.0, 3.2, 0.05, 1), X().t(0, 0.5, 1.6));
+  bn.put("metal_dark", box(2.14, 0.06, 3.0), X().t(0, 0.5, 1.6));                              // pod seam
   for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) {
-    bn.put("metal_dark", cylinder(0.19, 0.19, 0.04, 12), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 0.0));
-    bn.put("rubber", cylinder(0.14, 0.14, 0.04, 10), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 0.012));
+    bn.put("metal_dark", cylinder(0.19, 0.19, 0.04, 12), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 3.2));
+    bn.put("rubber", cylinder(0.14, 0.14, 0.04, 10), X().rx(PI / 2).t(-0.75 + i * 0.5, 0.25 + j * 0.5, 3.212));
   }
   wheels(root, [f - 1.2, -0.9, -2.4], W - 0.3, 0.55, 0.4, { spokes: 8, rim: "metal_dark", brakes: false });
   root.extras = { kind: "ground", length: L, width: W, height: 3.2, wheelRadius: 0.55 };
@@ -1162,10 +1164,8 @@ function attackheli() {
     b.put("metal_dark", box(S(0.08), S(0.16), S(0.4)), X().t(k * S(1.35), S(1.28), S(-0.35)));
     b.put("metal_dark", cylinder(S(0.19), S(0.19), S(1.2), 12), X().rx(PI / 2).t(k * S(1.35), S(1.04), S(-0.3)));
     b.put("plastic_black", cylinder(S(0.15), S(0.15), 0.02, 12), X().rx(PI / 2).t(k * S(1.35), S(1.04), S(0.31)));
-    for (const dx of [-0.07, 0.07]) {
-      b.put("metal", cylinder(S(0.05), S(0.05), S(0.9), 8), X().rx(PI / 2).t(k * S(0.85 + dx), S(1.23), S(-0.3)));
-      b.put("emit_red", lathe([[0.001, S(0.1)], [S(0.035), S(0.05)], [S(0.05), 0]], 8), X().rx(PI / 2).t(k * S(0.85 + dx), S(1.23), S(0.15)));
-    }
+    // (the missiles themselves are hung on in the game, so they can leave)
+    b.put("metal_dark", box(S(0.3), S(0.04), S(0.9)), X().t(k * S(0.85), S(1.33), S(-0.3)));
     // main gear: strut down from the wing root to a small wheel
     tube(b, "metal_dark", [k * S(0.45), S(0.85), S(0.85)], [k * S(0.8), S(0.22), S(0.85)], S(0.045));
     b.put("plastic_black", cylinder(S(0.2), S(0.2), S(0.13), 14), X().rz(PI / 2).t(k * S(0.86), S(0.2), S(0.85)));
@@ -1233,9 +1233,7 @@ function jet() {
     b.put("afterburner", cylinder(0.34, 0.34, 0.02, 16), X().rx(PI / 2).t(s * 0.5, 1.22, -6.75));
     // a missile under each wing on a pylon, a light on each tip
     b.put("metal_dark", box(0.06, 0.16, 1.2), X().t(s * 3.2, 1.05, -0.9));
-    b.put("paint_white", cylinder(0.08, 0.08, 2.6, 10), X().rx(PI / 2).t(s * 3.2, 0.9, -0.8));
-    b.put("paint_white", lathe([[0.001, 0.28], [0.06, 0.12], [0.08, 0]], 10), X().rx(PI / 2).t(s * 3.2, 0.9, 0.5));
-    for (const a of [0, PI / 2]) b.put("metal_dark", box(0.3, 0.015, 0.25), X().rz(a + PI / 4).t(s * 3.2, 0.9, -1.95));
+    // (the missile on it is hung on in the game, so it can leave)
     b.put(s > 0 ? "emit_red" : "emit_green", roundBox(0.08, 0.05, 0.16, 0.02, 1), X().t(s * 6.42, 1.16, -2.6));
   }
   b.put("metal_dark", cylinder(0.02, 0.04, 0.9, 6), X().rx(PI / 2).t(0, 1.25, 8.0));            // pitot
@@ -1264,6 +1262,8 @@ function gunship() {
     for (let k = 0; k < 4; k++) pr.put("metal_dark", roundBox(0.32, 2.1, 0.05, 0.02, 1), X().t(0, 1.15, 0).rx(0.35).rz(k * PI / 2 + PI / 4));
   }
   for (const z of [0, -3]) b.put("metal_dark", cylinder(0.18, 0.18, 1.6, 10), X().rz(PI / 2).t(-2.5, 1.6, z));
+  // a pylon under each wing between the engines for the heat seeker
+  for (const x of [-9.2, 9.2]) b.put("metal_dark", box(0.14, 0.2, 1.8), X().t(x, 4.08, 2.5));
   b.put("emit_red", box(0.2, 0.2, 0.2), X().t(-18, 4.3, 2.0));
   b.put("emit_green", box(0.2, 0.2, 0.2), X().t(18, 4.3, 2.0));
   root.extras = { kind: "gunship", length: 24, width: 36, height: 7 };

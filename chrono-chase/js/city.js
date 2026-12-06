@@ -226,21 +226,27 @@ export class City {
   }
 
   // ── streaming ─────────────────────────────────────────────────────────────
-  update(px, pz) {
+  /* far = { x, z, near }: a second place to build round (what a spotter
+     camera's looking at), with only `near` rings kept round the player. */
+  update(px, pz, far) {
     const ci = Math.floor(px / P), cj = Math.floor(pz / P);
-    const k = ci + "," + cj;
+    const fi = far ? Math.floor(far.x / P) : 0, fj = far ? Math.floor(far.z / P) : 0;
+    const k = ci + "," + cj + (far ? "|" + fi + "," + fj + "," + far.near : "");
     if (k === this.center) return false;
     this.center = k;
-    const rad = this.loadRadius;
+    const rad = far ? Math.min(far.near, this.loadRadius) : this.loadRadius;
     this.visible = [];
-    for (let a = -rad; a <= rad; a++) for (let b = -rad; b <= rad; b++) {
-      const c = this.chunk(ci + a, cj + b);
-      c.ring = Math.max(Math.abs(a), Math.abs(b));
-      this.visible.push(c);
-    }
+    const seen = new Set();
+    const add = (i, j, ring) => {
+      const c = this.chunk(i, j);
+      if (seen.has(c)) { c.ring = Math.min(c.ring, ring); return; }
+      seen.add(c); c.ring = ring; this.visible.push(c);
+    };
+    for (let a = -rad; a <= rad; a++) for (let b = -rad; b <= rad; b++) add(ci + a, cj + b, Math.max(Math.abs(a), Math.abs(b)));
+    if (far) for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) add(fi + a, fj + b, Math.max(Math.abs(a), Math.abs(b)));
     // forget blocks far behind so memory stays flat on a long run
     if (this.chunks.size > 400) {
-      for (const [key, c] of this.chunks) if (Math.abs(c.i - ci) > rad + 4 || Math.abs(c.j - cj) > rad + 4) this.chunks.delete(key);
+      for (const [key, c] of this.chunks) if ((Math.abs(c.i - ci) > rad + 4 || Math.abs(c.j - cj) > rad + 4) && !seen.has(c)) this.chunks.delete(key);
     }
     this.rebuild();
     return true;
@@ -420,6 +426,11 @@ export class City {
     this.ground.frustumCulled = false;
     this.ground.renderOrder = -1;
     this.scene.add(this.ground);
+    // a second patch of the same ground, laid under whatever a far-off
+    // spotter feed is watching (the main one stays under the player)
+    this.ground2 = new THREE.Mesh(geo, mat);
+    this.ground2.frustumCulled = false; this.ground2.renderOrder = -1; this.ground2.visible = false;
+    this.scene.add(this.ground2);
   }
 
   // ── buildings ─────────────────────────────────────────────────────────────
@@ -832,7 +843,13 @@ export class City {
     }
   }
   /* Keep the ground plane under the camera. */
-  follow(x, z) { this.ground.position.set(Math.round(x / 64) * 64, 0, Math.round(z / 64) * 64); }
+  follow(x, z, far) {
+    this.ground.position.set(Math.round(x / 64) * 64, 0, Math.round(z / 64) * 64);
+    // (the main patch reaches 800 m; past ~600 a second one covers the far end)
+    const g2 = !!far && Math.hypot(far.x - x, far.z - z) > 600;
+    this.ground2.visible = g2;
+    if (g2) this.ground2.position.set(Math.round(far.x / 64) * 64, -0.01, Math.round(far.z / 64) * 64);
+  }
 }
 
 /* Neon sign art, drawn once into two atlases on one canvas:

@@ -131,7 +131,7 @@ export class MP {
     const s = pl.s, u = pl.u;
     if (pl.cls !== "car" && pl.cls !== "moto" && pl.cls !== "hover") return { x: s.x, z: s.z, yaw: s.yaw, w: 0 };
     const f = Math.max(0, u.len * 0.5 - 2.2);
-    return { x: s.x + Math.sin(s.yaw) * f, z: s.z + Math.cos(s.yaw) * f, yaw: s.yaw, w: pl.fx.stealth ? 0 : s.onGround ? 1 : 0.4 };
+    return { x: s.x + Math.sin(s.yaw) * f, z: s.z + Math.cos(s.yaw) * f, yaw: s.yaw, w: pl.fx.stealth || pl.deployed ? 0 : s.onGround ? 1 : 0.4 };
   }
   /* Sandbox, or earned with the wanted level. */
   copUnlocked(type) {
@@ -540,7 +540,7 @@ export class MP {
     this.destroyPreview();
     this.pilot = null; this.deadUnit = null; this.copState = null;
     this.unlockMouse(); this.mouseQ = false;
-    K.post.feed = null; K.post.mw = 0; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); if (this.spy) { this.spy.k = 0; this.spy.ready = false; } $("feedHud").classList.remove("on");
+    K.post.feed = null; K.post.mw = 0; this.G.focusFar = null; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); if (this.spy) { this.spy.k = 0; this.spy.ready = false; } $("feedHud").classList.remove("on");
     P_.clear(); P_.net = null; P_.targetsFn = null; P_.whereFn = P_.ownsFn = P_.meFn = null; P_.noBuildingDamage = false;
     for (const C of this.cars.values()) this.dropView(C);
     for (const B of this.bots) this.dropView(B);
@@ -1169,6 +1169,7 @@ export class MP {
       say: (t, k) => G.hud.callout(t, k),
       lockable: (range, air) => mp.lockable(range, air),
       racersNear: (x, z, r) => mp.racerList().filter(L => Math.hypot(L.x - x, L.z - z) <= r),
+      eye: () => mp.gunCam,          // where the gunship's gunner is looking from (the screen you see)
       racerByNid: n => mp.racerList().find(L => L.nid === n) || null,
       effect: (L, kind, d) => mp.ev("fx", { to: L ? L.nid : 0, kind, d, by: mp.myNid }),
       deny: (k, why) => mp.ui.copDeny(k, why),
@@ -1779,9 +1780,12 @@ export class MP {
   lookOpts(dt, speed) {
     const L = this.look;
     L.idle += dt;
-    // easing back behind: unwind the way it was turned (only whole extra
-    // turns are dropped), never round the other side
-    if (L.idle > 1.4 && speed > 8) { const k = 1 - Math.exp(-2.2 * dt); L.yaw = (L.yaw % (Math.PI * 2)) * (1 - k); L.pitch *= 1 - k; }
+    // a small nudge eases back behind you once you're moving; a look you've
+    // turned well round (to the side, behind) stays where you put it -- you
+    // bring it back yourself
+    const w = wrapAngle(L.yaw);
+    if (Math.abs(w) > 0.9) L.yaw = w;
+    else if (L.idle > 2 && speed > 8) { const k = 1 - Math.exp(-2 * dt); L.yaw = w * (1 - k); L.pitch *= 1 - k; }
     return { lookYaw: L.yaw, lookPitch: L.pitch };
   }
   toggleMenu() {
@@ -1896,15 +1900,19 @@ export class MP {
     const pl = this.pilot, S = pl && !pl.dead && pl.seek, K = this.K, hud = $("feedHud");
     const T = S && S.t >= S.need && !S.lost && document.body.classList.contains("map-on") && this.racerList().find(r => r.nid === S.nid);
     const d = T ? Math.hypot(T.x - pl.s.x, T.z - pl.s.z) : 0;
-    const want = T && pl.deployed && d > 120 ? 1 : 0;
+    // open whenever there's a lock on something you can't just see out of the window
+    const want = T && d > 40 ? 1 : 0;
     const F = this.spy || (this.spy = { cam: new THREE.PerspectiveCamera(34, 1, 0.5, 1700), k: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), t: 0, hd: 0 });
     if (!(dt > 0)) dt = 0;
     F.k = damp(F.k, want, want ? 2.4 : 4, dt);
     if (!(F.k >= 0)) F.k = 0;
-    if (!want && F.k < 0.004 || !F.T && !T) { F.k = 0; F.T = null; F.ready = false; K.post.feed = null; K.post.mw = 0; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); hud.classList.remove("on"); return; }
+    if (!want && F.k < 0.004 || !F.T && !T) { F.k = 0; F.T = null; F.ready = false; K.post.feed = null; K.post.mw = 0; this.G.focusFar = null; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); hud.classList.remove("on"); return; }
     if (T) { F.T = T; F.d = d; }
     const tg = F.T;
-    this.ensureCity(tg.x, tg.z);
+    // the city builds round what the feed's watching too; parked (deployed)
+    // you won't move, so less is kept round you
+    const FF = this.G.focusFar;
+    if (!FF || FF.x !== tg.x || FF.z !== tg.z || FF.near !== (pl.deployed ? 1 : 2)) this.G.focusFar = { x: tg.x, z: tg.z, near: pl.deployed ? 1 : 2 };
     F.t += dt;
     const sp = Math.hypot(tg.vx || 0, tg.vz || 0);
     if (sp > 3) F.hd += wrapAngle(Math.atan2(tg.vx, tg.vz) - F.hd) * (1 - Math.exp(-1.2 * dt));

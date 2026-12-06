@@ -182,8 +182,10 @@ const FEED = `
     uv.x += (rnd(vec2(row, floor(uTime * 24.0))) - 0.5) * 0.0025;
     uv.x += step(0.985, rnd(vec2(floor(uTime * 6.0), 1.0))) * sin(uv.y * 40.0 + uTime * 30.0) * 0.006;
     vec3 c = texture2D(tSrc, uv).rgb;
+    // night vision: the dark street amplified hard (roads, kerbs, the
+    // markings and the target rings all read), the bright things compressed
     float l = dot(c / (1.0 + c), vec3(0.3, 0.59, 0.11));
-    l = 1.0 - exp(-l * 5.5);
+    l = 1.0 - exp(-sqrt(l) * 4.2);
     vec3 col = mix(vec3(0.015, 0.06, 0.025), vec3(0.78, 1.0, 0.72), l);
     col *= 0.82 + 0.18 * sin(vUv.y * uRes.y * 2.1);
     col *= 1.0 + 0.06 * smoothstep(0.0, 0.08, 0.08 - abs(fract(vUv.y * 0.6 - uTime * 0.12) - 0.5));

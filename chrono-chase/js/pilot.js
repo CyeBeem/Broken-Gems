@@ -92,12 +92,12 @@ export const ABIL = {
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 700, los: true, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 700, los: true, desc: "One heavy shell, telegraphed" },
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Locked on: two homing missiles. No lock: they fire straight ahead" },
-  salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
+  salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Eight rockets, one after another, walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
   deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace: reload twice as fast, shells home in while the car holds its line, and fire from anywhere at a car another cop is locked on to (toggle)" },
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
   bombs:       { name: "MISSILE", cd: 8, range: 320, desc: "Locked on: a homing missile. No lock: six bombs on your path" },
-  gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
+  gun105:      { name: "HEAVY BOMB", cd: 35, desc: "A bomb the size of a building, dropped slowly on the reticle" },
   heatSeeker:  { name: "HEAT SEEKER", cd: 16, range: 520, desc: "Finds a car in sight and sends a fast homing missile after it" },
   gun25:       { name: "25 MM", cd: 0.9, desc: "Burst on the reticle" },
   hoverDash:   { name: "SIDE DASH", cd: 3, desc: "Dash the way you're steering" },
@@ -201,7 +201,7 @@ export class Pilot {
     this.sinceBoost += dt;
     if (this.sinceBoost > 1.5) this.energy = Math.min(100, this.energy + 14 * dt);
     this.lock = this.findLock();
-    this.spotStep(dt);
+    this.spotterStep(dt);
     if (this.lockNeed) { this.seekStep(dt); const S = this.seek; this.lockSend(S ? (S.t >= S.need ? 2 : 1) : 0, S ? S.nid : 0); }
     // abilities
     if (this.gunOn) this.gunStep(dt);
@@ -234,7 +234,7 @@ export class Pilot {
   }
   /* A spotter (police.js SPOT): a car held in sight a second, within reach,
      is reported to the force -- what deployed artillery can fire off. */
-  spotStep(dt) {
+  spotterStep(dt) {
     const r = SPOT[this.type], M = this.M, s = this.s;
     if (!r || !M.racersNear) return;
     const S = this.spot || (this.spot = { t: 0, ck: 0, nid: 0, seen: 0, on: 0, at: 0 });
@@ -681,15 +681,18 @@ export class Pilot {
       case "heatSeeker": {
         // looks for a hot engine it can see -- the one nearest where you're
         // looking -- and, if it finds one, sends a fast seeker after it
-        const aim = this.aim || this.gc || s;
+        // in sight = on your screen (the gunner's camera can see it) or in
+        // the aircraft's own line of sight
+        const aim = this.aim || this.gc || s, eye = M.eye && M.eye();
         let best = null, bs = 1e9;
-        for (const T of M.racersNear ? M.racersNear(s.x, s.z, A.range) : []) {
-          if (!sight(M.city, s.x, s.y - 2, s.z, T.x, (T.y || 0) + 0.8, T.z)) continue;
+        for (const T of M.racersNear ? M.racersNear(aim.x, aim.z, A.range) : []) {
+          const ty = (T.y || 0) + 0.8;
+          if (!(eye && sight(M.city, eye.x, eye.y, eye.z, T.x, ty, T.z)) && !sight(M.city, s.x, s.y - 2, s.z, T.x, ty, T.z)) continue;
           const sc = Math.hypot(T.x - aim.x, T.z - aim.z);
           if (sc < bs) { bs = sc; best = T; }
         }
         if (!best) { this.denyWhy = "NO HEAT SIGNATURE IN SIGHT"; return false; }
-        P.missile(u, best.nid, 34, best, { mul: 1.55, min: 62, fuel: 8, turn: 2.1, v: 70 });
+        P.missile(u, best.nid, 34, best, { fuel: 8, big: true });
         M.say("HEAT SEEKER AWAY · " + best.name, "trick");
         return true;
       }
@@ -708,17 +711,19 @@ export class Pilot {
         return true;
       }
       case "salvo": {
+        // eight rockets, each off its own tube a beat after the last
+        const fire = (k, gap, tx, tz, t, seek) => P.queue(gap, () => { if (!this.dead && this.u) P.shell(tx, tz, t - gap, 5.5, 17, this.u, null, seek); });
         if (!L) {
           // no lock: walked along the ground ahead of where you're looking
-          for (let k = 0; k < 6; k++) { const p = this.ahead(150 + k * 9, (Math.random() - 0.5) * 8); P.shell(p.x, p.z, 2.2 + k * 0.35, 5.5, 22, u, null, null); }
-          M.audio.cannon(s.x, s.z, true); return true;
+          for (let k = 0; k < 8; k++) { const p = this.ahead(150 + k * 8, (Math.random() - 0.5) * 8); fire(k, k * 0.26, p.x, p.z, 2.2 + k * 0.3, null); }
+          return true;
         }
         if (!need(A.range)) return false;
-        for (let k = 0; k < 6; k++) {
-          const t = 2.2 + k * 0.35, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
-          P.shell(L.x + L.vx * t + ox, L.z + L.vz * t + oz, t, 5.5, 22, u, null, this.shellSeek(L, ox, oz));
+        for (let k = 0; k < 8; k++) {
+          const t = 2.2 + k * 0.3, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
+          fire(k, k * 0.26, L.x + L.vx * t + ox, L.z + L.vz * t + oz, t, this.shellSeek(L, ox, oz));
         }
-        M.audio.cannon(s.x, s.z, true); return true;
+        return true;
       }
       case "heavyShell": {
         if (!L) { const p = this.ahead(220, 0); P.shell(p.x, p.z, 2.6, 8, 38, u, null, null); M.audio.cannon(s.x, s.z, true); return true; }
@@ -738,9 +743,10 @@ export class Pilot {
         M.audio.whoosh(s.x, s.z, 1); return V > 0;
       }
       case "gun105": {
+        // the heavy bomb: rolled out of the back, falling slowly onto the reticle
         const c = this.aim || this.gc;                  // where the crosshair is on screen
-        P.shell(c.x + (Math.random() - 0.5) * 2, c.z + (Math.random() - 0.5) * 2, 1.7, 7, 30, u);
-        M.audio.cannon(s.x, s.z, true); M.shake(0.25); return true;
+        P.shell(c.x, c.z, 6.5, 34, 170, u, { x: s.x, y: s.y - 4, z: s.z, k: "mega", vx: 0, vz: 0 });
+        M.shake(0.4); return true;
       }
       case "gun25": {
         const c = this.aim || this.gc;
@@ -882,7 +888,7 @@ export class Pilot {
       u.aim = u.aim === undefined ? s.yaw : wrapAngle(u.aim + clamp(wrapAngle(want - u.aim), -2.5 * dt, 2.5 * dt));
       u.h.turret.rotation.y = wrapAngle(u.aim - s.yaw);
     }
-    if (u.h.barrel && (this.v.q === "salvo" || this.v.q === "heavyShell")) raiseBarrel(u.h.barrel, this.deployed ? 0.75 : barrelBack(u.h.barrel) ? 0.08 : 0.25, dt);
+    if (u.h.barrel && (this.v.q === "salvo" || this.v.q === "heavyShell")) raiseBarrel(u.h.barrel, this.deployed ? 0.75 : this.v.q === "salvo" ? 0.03 : 0.25, dt);
     this.M.police.pose(u, dt, this.cls === "jet" ? this.V : vf);
   }
 

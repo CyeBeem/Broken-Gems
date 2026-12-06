@@ -1130,8 +1130,11 @@ function frame(dtReal) {
   // the city streams in round what you're looking at (a gunship's aim point is
   // well away from the aircraft)
   const focus = G.focus || c;
-  city.update(focus.x, focus.z);
-  city.follow(focus.x, focus.z);
+  // (a spotter feed open far away: build round what it's watching as well,
+  // and lay ground under it)
+  const far = G.focusFar;
+  city.update(focus.x, focus.z, far);
+  city.follow(focus.x, focus.z, far);
   const L = G.police.lightsFor(c);
   // headlights on the road: from the front of whatever I'm driving, fading
   // out as it leaves the ground (nothing at all from an aircraft)
