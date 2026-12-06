@@ -6,7 +6,7 @@
               hatch darts. SPACE is a handbrake, SHIFT the siren boost.
      hover    the same, with almost no sideways grip: it slides like a puck
      air      helicopters and the drone: W/S fly, A/D turn, SPACE climb, SHIFT drop
-     jet      never slows below stall: W/S throttle, A/D bank, SPACE climb, SHIFT dive
+     jet      never slows below stall: W nose down, S pull up, A/D bank, SHIFT faster, C slower
      gunship  circles a point you steer with WASD; you look down the guns at it
 
    Every unit has two abilities, Q and E, each on its own cooldown. R resets
@@ -103,7 +103,7 @@ export const CONTROLS = {
   hover: "W/S thrust  ·  A/D turn  ·  SPACE drift  ·  SHIFT boost",
   air: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
   drone: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
-  jet: "W/S speed up / slow down  ·  A/D bank  ·  SPACE climb  ·  SHIFT dive",
+  jet: "W nose down  ·  S pull up  ·  A/D bank  ·  SHIFT speed up  ·  C slow down",
   gunship: "MOUSE turn the view  ·  W A S D move the aim  ·  SHIFT faster  ·  WHEEL zoom"
 };
 
@@ -265,13 +265,13 @@ export class Pilot {
   /* The jet: speed is life. */
   jetStep(dt, I) {
     const s = this.s, city = this.M.city;
-    // W speeds up, S slows down; let go and it holds the speed you left it at
-    this.V = clamp(this.V + (I.throttle - I.brake) * 42 * dt, 55, 165);
+    // SHIFT speeds up, C slows down; let go and it holds the speed you left it at
+    this.V = clamp(this.V + ((I.boost ? 1 : 0) - (I.slow ? 1 : 0)) * 42 * dt, 55, 165);
     // A/D: bank hard and turn
     s.yawRate = damp(s.yawRate, I.steer * 1.45, 4.5, dt);
     s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
-    // SPACE climbs, SHIFT dives
-    const climb = (I.space ? 1 : 0) - (I.boost ? 1 : 0);
+    // the stick: W pushes the nose down, S pulls it up
+    const climb = I.brake - I.throttle;
     s.vy = damp(s.vy, climb * 55, 3.5, dt);
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
     s.vx = fx * this.V; s.vz = fz * this.V;

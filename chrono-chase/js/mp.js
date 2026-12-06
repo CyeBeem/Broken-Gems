@@ -1175,8 +1175,8 @@ export class MP {
     const G = this.G, pl = this.pilot;
     if (pl && !pl.dead && (this.copState === "drive" || this.copState === "reset")) {
       const inp = this.K.input, off = this.menuOpen;
-      const I = off ? { tapQ: false, tapE: false, holdQ: false, steer: 0, throttle: 0, brake: 0, boost: false, space: false }
-        : { tapQ: !!this.tapQ, tapE: !!this.tapE, holdQ: inp.has("KeyQ") || !!this.mouseQ, steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space") };
+      const I = off ? { tapQ: false, tapE: false, holdQ: false, steer: 0, throttle: 0, brake: 0, boost: false, space: false, slow: false }
+        : { tapQ: !!this.tapQ, tapE: !!this.tapE, holdQ: inp.has("KeyQ") || !!this.mouseQ, steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space"), slow: inp.has("KeyC") };
       this.tapQ = this.tapE = false;
       this.prePos = { x: pl.s.x, y: pl.s.y, z: pl.s.z };
       this.ensureCity(pl.s.x, pl.s.z);

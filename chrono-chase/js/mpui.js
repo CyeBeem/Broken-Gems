@@ -15,7 +15,7 @@ const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const fmtT = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 const CLS = { car: "GROUND", moto: "BIKE", hover: "HOVER", air: "HELICOPTER", drone: "DRONE", jet: "JET", gunship: "GUNSHIP" };
-const BOOST = { car: "BOOST", moto: "BOOST", hover: "BOOST", air: "DESCEND", drone: "DESCEND", jet: "DIVE", gunship: "FAST AIM" };
+const BOOST = { car: "BOOST", moto: "BOOST", hover: "BOOST", air: "DESCEND", drone: "DESCEND", jet: "SPEED UP", gunship: "FAST AIM" };
 const FILTERS = { q: "", vis: "all", ai: "any", mode: "any", timer: "any", cops: "any", hideFull: false, notStarted: false };
 const modeLabel = i => i.win === "lps" ? "LAST ONE STANDING" : "EVERYONE CAUGHT" + (i.rev ? " + REVIVES" : "");
 const swatchName = c => (SWATCHES.find(s => s[0] === c) || [0, "CUSTOM"])[1];
