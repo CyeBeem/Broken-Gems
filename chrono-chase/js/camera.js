@@ -32,8 +32,8 @@ export class ChaseCam {
     this.yaw = this.yaw + wrapAngle(target - this.yaw) * (1 - Math.exp(-(3.2 + speed * 0.04) * dt));
 
     const boost = ctx.boost ? 1 : 0;
-    const dist = 6.6 + speed * 0.035 - boost * 1.6 + (s.onGround ? 0 : 1.2);
-    const height = 2.15 + speed * 0.012 + (s.onGround ? 0 : 0.9);
+    const dist = 6.6 + speed * (ctx.air ? 0.012 : 0.035) - boost * 1.6 + (s.onGround ? 0 : 1.2) + (ctx.dist || 0);
+    const height = 2.15 + speed * (ctx.air ? 0.004 : 0.012) + (s.onGround ? 0 : 0.9) + (ctx.height || 0);
     // the camera rides on an offset from the car, smoothed -- so it never
     // falls behind at speed, but still swings and floats
     const kh = 1 - Math.exp(-9 * dt), kv = 1 - Math.exp(-5 * dt);
@@ -42,7 +42,8 @@ export class ChaseCam {
     this.off.x += (-Math.sin(vyaw) * dist - this.off.x) * kh;
     this.off.z += (-Math.cos(vyaw) * dist - this.off.z) * kh;
     this.off.y += (height - this.off.y) * kh;
-    this.cy += (s.y * 0.85 - this.cy) * kv;
+    // aircraft: the camera rides at their height, not most of the way down
+    this.cy += ((ctx.air ? s.y : s.y * 0.85) - this.cy) * (ctx.air ? 1 - Math.exp(-8 * dt) : kv);
     const want = new THREE.Vector3(s.x + this.off.x, this.cy + this.off.y, s.z + this.off.z);
     // a touch of lag under hard acceleration sells the speed
     const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);

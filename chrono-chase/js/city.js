@@ -742,6 +742,13 @@ export class City {
     this.rebuild();
     return hit;
   }
+  /* Undo every scar of a round: buildings, signs, props, lamps, roadblocks.
+     Blocks are generated from the seed, so forgetting them rebuilds them whole. */
+  resetDamage() {
+    this.destroyed.clear(); this.razed.clear(); this.dynamic = []; this.deadLamps = [];
+    if (this.groundU && this.groundU.uDead) this.groundU.uDead.value.forEach(v => v.set(1e6, 1e6, 0));
+    this.chunks.clear(); this.center = null;
+  }
   /* Highest surface at or just below y: road, ramp, or a roof. */
   surfaceAt(x, z, y) {
     let h = this.groundAt(x, z);

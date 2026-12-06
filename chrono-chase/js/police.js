@@ -8,7 +8,7 @@
    it falls out of the model rather than being scripted. */
 
 import * as THREE from "three";
-import { UNITS, AIR_ROLES, CITY, CAR } from "./config.js";
+import { UNITS, AIR_ROLES, CITY, CAR, SKILLS } from "./config.js";
 import { clamp, lerp, damp, wrapAngle, smooth, rng } from "./util.js";
 import { vehicleTemplate, instantiate } from "./assets.js";
 import { vaMaterial, vaMaterialFor } from "./materials.js";
@@ -120,15 +120,17 @@ export class Police {
     this.g.scene.add(inst.group);
     const air = AIR_ROLES.has(def.role);
     const u = {
-      id: this.idSeq++, type, def, role: def.role, obj: inst.group, h: inst.handles, mat,
+      id: (this.idSeq = this.idSeq % 40000 + 1), type, def, role: def.role, obj: inst.group, h: inst.handles, mat,
       x: at.x, y: air ? (def.role === "drone" ? 6 : 24) : 0, z: at.z, vx: 0, vy: 0, vz: 0, yaw: at.yaw, yawRate: 0, steer: 0,
       hp: def.hp, maxHp: def.hp, mode: opts.mode || (this.r() < 0.55 ? "intercept" : "chase"), wp: null,
       phase: mat.userData.phase.value, lights: POLICE_LIGHTS.has(type), fireT: 2 + this.r() * 2, wreck: 0, spin: 0,
       jukeCd: 0, nearCd: 0, closeT: 0, parked: !!opts.parked, age: 0, warpT: 6 + this.r() * 4,
-      len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono"
+      len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono",
+      local: !!opts.local, puppet: !!opts.puppet, nid: opts.nid || 0, tgt: this.ctxId
     };
+    if (opts.local || opts.puppet) { u.mode = "chase"; u.vx = u.vz = 0; }
     u.rad = Math.max(0.85, u.wid * 0.5);
-    if (!air && !u.parked) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }
+    if (!air && !u.parked && !u.local && !u.puppet) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }
     this.units.push(u);
     return u;
   }
@@ -256,7 +258,7 @@ export class Police {
     // keep it off the junction itself
     const run = axis === "z" ? z : x, seg = Math.floor(run / P) * P + P / 2, tl = run - seg;
     if (Math.abs(tl) > P / 2 - CITY.BLOCK_EDGE - 6) { const v = seg + Math.sign(tl) * (P / 2 - CITY.BLOCK_EDGE - 8); if (axis === "z") z = v; else x = v; }
-    const rb = { axis, x, z, dir: axis === "z" ? Math.sign(p.vz) : Math.sign(p.vx), pieces: [], units: [], t: 28, passed: false, hit: false };
+    const rb = { axis, x, z, dir: axis === "z" ? Math.sign(p.vz) : Math.sign(p.vx), pieces: [], units: [], t: 28, passed: false, hit: false, tgt: this.ctxId };
     const rot = axis === "z" ? 0 : Math.PI / 2;
     for (let k = -3; k <= 3; k++) {
       if (k === -1 || k === 1) continue;    // gaps left for the parked cars
@@ -277,6 +279,7 @@ export class Police {
       if (u) rb.units.push(u);
     }
     this.roadblocks.push(rb);
+    if (this.net) this.net("dyn", { add: rb.pieces.map(d => ({ id: d.id, type: d.type, x: d.x, z: d.z, rot: d.rot, spikes: d.spikes ? 1 : 0 })) });
     this.g.say && this.g.say("ROADBLOCK AHEAD", "warn");
     return true;
   }
@@ -321,11 +324,13 @@ export class Police {
     const x0 = u.x + fx * 5, y0 = u.y - 0.4, z0 = u.z + fz * 5;
     const y1 = this.g.city.surfaceAt(tx, tz, 999);
     const T = Math.hypot(tx - x0, y1 - y0, tz - z0) / 900;
+    if (this.net) this.net("r", { x0, y0, z0, x1: tx, y1, z1: tz, dmg, tracer: tracer ? 1 : 0 });
     this.shots.push({ kind: "round", x0, y0, z0, x1: tx, y1, z1: tz, px: x0, py: y0, pz: z0, t: 0, T, dmg, tracer });
   }
   /* Something lands at (x, z) after `delay` seconds; warning ring first. */
   /* Telegraph: aim line for `time` seconds, then fire(tx, tz). */
   warn(u, tx, tz, time, fire, ring) {
+    if (this.net) this.net("w", { u: u.nid || u.id, tx, tz, time, ring: ring || 0 });
     const a = { u, tx, tz, t: 0, time, fire };
     if (ring) a.mk = this.g.fx.marker(tx, tz, ring, time + 0.25);
     this.aims.push(a);
@@ -347,6 +352,7 @@ export class Police {
     });
   }
   shell(x, z, delay, radius, damage, from) {
+    if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0 });
     const mk = this.g.fx.marker(x, z, radius, delay, this.g.city.surfaceAt(x, z, 999));
     this.shots.push({ kind: "shell", x, z, t: delay, radius, damage, mk, from });
   }
@@ -354,11 +360,14 @@ export class Police {
     ty += this.g.car.y || 0;
     const dx = tx - u.x, dz = tz - u.z, dy = ty - (u.y + 1.5), d = Math.hypot(dx, dy, dz) || 1;
     const sp = 260;
-    this.shots.push({ kind: "bullet", x: u.x, y: u.y + 1.5, z: u.z, vx: dx / d * sp + (this.r() - 0.5) * spread, vy: dy / d * sp, vz: dz / d * sp + (this.r() - 0.5) * spread, t: 0.8, dmg, color });
+    const vx = dx / d * sp + (this.r() - 0.5) * spread, vz = dz / d * sp + (this.r() - 0.5) * spread;
+    if (this.net) this.net("b", { x: u.x, y: u.y + 1.5, z: u.z, vx, vy: dy / d * sp, vz, dmg, color });
+    this.shots.push({ kind: "bullet", x: u.x, y: u.y + 1.5, z: u.z, vx, vy: dy / d * sp, vz, t: 0.8, dmg, color });
   }
   cannon(u, tx, tz, dmg, radius) {
     const ox = u.x + Math.sin(u.aim || u.yaw) * 3, oz = u.z + Math.cos(u.aim || u.yaw) * 3;
     const dx = tx - ox, dz = tz - oz, d = Math.hypot(dx, dz) || 1, sp = 120;
+    if (this.net) this.net("c", { x: ox, y: (u.y || 0) + 2.2, z: oz, tx, tz, dmg, radius });
     this.shots.push({ kind: "cannon", x: ox, y: (u.y || 0) + 2.2, z: oz, vx: dx / d * sp, vy: 0, vz: dz / d * sp, t: d / sp + 0.1, dmg, radius, tx, tz });
     this.g.fx.muzzle(ox, (u.y || 0) + 2.2, oz);
     this.g.audio && this.g.audio.cannon(ox, oz);
@@ -398,6 +407,7 @@ export class Police {
       u.age += cdt;
       const dx = u.x - p.x, dz = u.z - p.z, dist = Math.hypot(dx, dz);
       u.dist = dist;
+      if (u.puppet || u.local) continue;                                           // someone else drives it (multiplayer)
       if (dist > 360 && u.role !== "jet" && u.role !== "gunship" && !u.wreck) { this.despawn(u); continue; }
       if (u.wreck) { this.wreckStep(u, cdt); continue; }
       if (u.dash) { this.dashStep(u, cdt, p); if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u); continue; }
@@ -1216,14 +1226,15 @@ export class Police {
         const d = Math.sqrt(best), m = A.rad + B.rad;
         if (d >= m || d < 1e-4) continue;
         const nx = dx / d, nz = dz / d, pen = (m - d) * 0.5;
-        const ma = A.parked ? 1e6 : (A.def.mass || 1), mb = B.parked ? 1e6 : (B.def.mass || 1);
+        const ma = A.parked || A.puppet || A.local ? 1e6 : (A.def.mass || 1), mb = B.parked || B.puppet || B.local ? 1e6 : (B.def.mass || 1);
+        if (ma >= 1e6 && mb >= 1e6) continue;
         const wa = mb / (ma + mb), wb = ma / (ma + mb);
         A.x -= nx * pen * 2 * wa; A.z -= nz * pen * 2 * wa;
         B.x += nx * pen * 2 * wb; B.z += nz * pen * 2 * wb;
         const rv = (B.vx - A.vx) * nx + (B.vz - A.vz) * nz;
         if (rv < 0) {
           A.vx += nx * rv * wa; A.vz += nz * rv * wa; B.vx -= nx * rv * wb; B.vz -= nz * rv * wb;
-          if (-rv > 16) { A.hp -= (-rv - 16) * 1.2; B.hp -= (-rv - 16) * 1.2; }
+          if (-rv > 16) { if (ma < 1e6) A.hp -= (-rv - 16) * 1.2; if (mb < 1e6) B.hp -= (-rv - 16) * 1.2; }
         }
       }
     }
@@ -1256,8 +1267,10 @@ export class Police {
         fx.spark(x, y + 0.05, z, 3);
         this.g.audio && this.g.audio.impact && this.g.audio.impact(x, z);
         fx.smokePuff(x, y + 0.2, z, 1, { s0: 0.35, s1: 2.4, life: 0.9, c: 0.32, a: 0.4, spread: 0.3, vy: 3.5 });
-        const dx = x - p.x, dz = z - p.z;
-        if (dx * dx + dz * dz < 5.3 && Math.abs(p.y - y) < 2.5) { this.g.damage(s.dmg, "bullet"); fx.spark(p.x, p.y + 0.9, p.z, 5); }
+        for (const T of this.hitTargets(p)) {
+          const q = T.p, dx = x - q.x, dz = z - q.z;
+          if (dx * dx + dz * dz < 5.3 && Math.abs(q.y - y) < 2.5) { T.damage(s.dmg, "bullet"); fx.spark(q.x, q.y + 0.9, q.z, 5); }
+        }
         return false;
       }
       if (s.kind === "cannon") {
@@ -1278,26 +1291,39 @@ export class Police {
       const ox = s.x, oy = s.y, oz = s.z;
       s.x += s.vx * cdt; s.y += s.vy * cdt; s.z += s.vz * cdt;
       fx.tracer({ x: ox, y: oy, z: oz }, { x: s.x, y: s.y, z: s.z }, s.color);
-      const dx = s.x - p.x, dz = s.z - p.z;
-      if (dx * dx + dz * dz < 2.2 && s.y < p.y + 2) { this.g.damage(s.dmg, "bullet"); fx.spark(s.x, s.y, s.z, 4); return false; }
+      for (const T of this.hitTargets(p)) {
+        const q = T.p, dx = s.x - q.x, dz = s.z - q.z;
+        if (dx * dx + dz * dz < 2.2 && s.y < q.y + 2 && s.y > q.y - 0.5) { T.damage(s.dmg, "bullet"); fx.spark(s.x, s.y, s.z, 4); return false; }
+      }
       if (s.y < 0) { fx.spark(s.x, 0.05, s.z, 2); return false; }
       return s.t > 0;
     });
   }
   blast(x, z, r, dmg, p, y = 0) {
-    const d = Math.hypot(p.x - x, p.z - z);
-    if (d < r && Math.abs(p.y - y) < 6) { this.g.damage(dmg * (1 - d / r * 0.6), "blast"); this.g.knock(p.x - x, p.z - z, (1 - d / r) * 14); }
-    for (const u of this.units) if (!u.gone && !u.wreck && !AIR_ROLES.has(u.role)) {
+    for (const T of this.hitTargets(p)) {
+      const q = T.p, d = Math.hypot(q.x - x, q.z - z);
+      if (d < r && Math.abs(q.y - y) < 6) { T.damage(dmg * (1 - d / r * 0.6), "blast"); T.knock(q.x - x, q.z - z, (1 - d / r) * 14); }
+    }
+    // (in multiplayer only the host's own units take the damage: everyone else's are puppets)
+    for (const u of this.units) if (!u.gone && !u.wreck && !AIR_ROLES.has(u.role) && !u.puppet && !u.local) {
       const du = Math.hypot(u.x - x, u.z - z);
       if (du < r) u.hp -= dmg * 1.6 * (1 - du / r);
     }
     this.g.city.propsNear(x, z, r, []).forEach(pr => this.g.smashProp(pr, (pr.x - x) * 2, 8, (pr.z - z) * 2));
-    this.g.hitBuildings && this.g.hitBuildings(x, z, r, dmg, y);
+    if (!this.noBuildingDamage) this.g.hitBuildings && this.g.hitBuildings(x, z, r, dmg, y);
+    const L = this.g.camPos || p, d = Math.hypot(L.x - x, L.z - z);
     this.g.shake(Math.max(0, 1 - d / 60) * 1.2);
+  }
+  /* The cars a shot can hurt on this machine. Single player: just yours.
+     Multiplayer: whichever getaway cars this browser is in charge of. */
+  hitTargets(p) {
+    if (this.targetsFn) return this.targetsFn();
+    return [{ p, damage: this.g.damage, knock: this.g.knock }];
   }
 
   roadblockStep(dt, p) {
     for (const rb of this.roadblocks) {
+      if (this.ctxId !== undefined && rb.tgt !== this.ctxId) continue;     // (multiplayer: someone else's roadblock)
       rb.t -= dt;
       // which side of the line is the player on, measured along the road
       const along = rb.axis === "z" ? (p.z - rb.z) * rb.dir : (p.x - rb.x) * rb.dir;
@@ -1313,6 +1339,7 @@ export class Police {
     }
     const done = this.roadblocks.filter(r => r.done);
     if (done.length) {
+      if (this.net) this.net("dyn", { del: done.flatMap(rb => rb.pieces.map(d => d.id)) });
       this.g.city.clearDynamic(d => d.rb && d.rb.done);
       done.forEach(rb => rb.units.forEach(u => { if (u.parked) { u.parked = false; u.mode = "chase"; } }));
       this.roadblocks = this.roadblocks.filter(r => !r.done);
@@ -1327,6 +1354,129 @@ export class Police {
       .map(u => ({ x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.2 }));
     return { lit, spots };
   }
+
+  // ── multiplayer ─────────────────────────────────────────────────────────
+  /* The host runs the AI for everyone. Each getaway car on the road is a
+     "context": its own history (for reaction delay), its own boxing-in, its
+     own roadblocks, its own view of the game (this.g is swapped for a thin
+     stand-in that knows that car). Every unit chases the nearest one. */
+  useCtx(C) {
+    this.g = C.g; this.hist = C.hist; this.histT = C.histT; this.slowT = C.slowT; this.airEp = C.airEp; this.airCd = C.airCd;
+    this.ambushT = C.ambushT; this.entryKey = C.entryKey; this.entryVal = C.entryVal; this.ctxId = C.id;
+  }
+  saveCtx(C) {
+    C.histT = this.histT; C.slowT = this.slowT; C.airEp = this.airEp; C.airCd = this.airCd;
+    C.ambushT = this.ambushT; C.entryKey = this.entryKey; C.entryVal = this.entryVal;
+  }
+  updateMP(dt, ctxs, stars, aiOn) {
+    const real = this.g, city = real.city;
+    for (const C of ctxs) {
+      this.useCtx(C);
+      this.record(C.p, dt);
+      this.slowT = Math.hypot(C.p.vx, C.p.vz) < 12 ? (this.slowT || 0) + dt : 0;
+      this.saveCtx(C);
+    }
+    // who chases whom: the nearest car, with a little loyalty to the current one
+    for (const u of this.units) {
+      if (u.gone || u.puppet || u.local) continue;
+      let best = null, bd = 1e9;
+      for (const C of ctxs) { const d = Math.hypot(C.p.x - u.x, C.p.z - u.z) * (u.tgt === C.id ? 0.7 : 1); if (d < bd) { bd = d; best = C; } }
+      if (best && best.id !== u.tgt) { u.tgt = best.id; u.cut = null; u.lunging = false; u.slot = -1; }
+    }
+    // boxing in, per car
+    for (const C of ctxs) {
+      const p = C.p, slow = C.slowT > 1.2;
+      const near = this.units.filter(u => u.tgt === C.id && !u.gone && !u.wreck && !u.parked && !u.puppet && !u.local && !AIR_ROLES.has(u.role) && Math.hypot(u.x - p.x, u.z - p.z) < 30)
+        .sort((a, b) => Math.hypot(a.x - p.x, a.z - p.z) - Math.hypot(b.x - p.x, b.z - p.z));
+      const nearSet = new Set(near.slice(0, 6));
+      for (const u of this.units) if (u.tgt === C.id && (!slow || !nearSet.has(u))) u.slot = -1;
+      if (!slow) continue;
+      const taken = new Set(near.map(u => u.slot).filter(k => k >= 0));
+      for (const u of near) {
+        if (u.slot >= 0 || taken.size >= 4) continue;
+        let best = -1, bd = 1e9;
+        for (let k = 0; k < 4; k++) {
+          if (taken.has(k)) continue;
+          const a = p.yaw + [Math.PI / 2, -Math.PI / 2, 0, Math.PI][k], r = k < 2 ? 1.6 : 4.2;
+          const d = Math.hypot(p.x + Math.sin(a) * r - u.x, p.z + Math.cos(a) * r - u.z);
+          if (d < bd) { bd = d; best = k; }
+        }
+        u.slot = best; taken.add(best);
+      }
+    }
+    if (aiOn && ctxs.length) {
+      // the director spawns around one car at a time: whichever has the fewest on it
+      const load = {};
+      for (const u of this.units) if (!u.gone && !u.wreck && !u.puppet && !u.local && u.tgt !== undefined) load[u.tgt] = (load[u.tgt] || 0) + 1;
+      const C = ctxs.reduce((a, b) => (load[a.id] || 0) <= (load[b.id] || 0) ? a : b);
+      this.useCtx(C); this.director(dt, stars, C.p); this.saveCtx(C);
+      for (const C2 of ctxs) { this.useCtx(C2); this.airPlan(C2.p, stars); this.saveCtx(C2); }
+    }
+    for (const u of this.units) {
+      if (u.gone) continue;
+      const C = ctxs.find(c => c.id === u.tgt);
+      if (u.puppet || u.local) { if (C) u.dist = Math.hypot(u.x - C.p.x, u.z - C.p.z); continue; }
+      if (u.wreck) { this.g = real; this.wreckStep(u, dt); continue; }
+      if (!C) {
+        // nobody left to chase: roll to a stop with the lights going
+        this.g = real;
+        u.vx *= Math.exp(-2 * dt); u.vz *= Math.exp(-2 * dt); u.x += u.vx * dt; u.z += u.vz * dt;
+        if (AIR_ROLES.has(u.role)) u.y = damp(u.y, 30, 0.5, dt);
+        this.pose(u, dt, Math.hypot(u.vx, u.vz));
+        continue;
+      }
+      const cdt = dt * (C.boost ? SKILLS.shiftCopTime : 1);
+      this.useCtx(C);
+      const p = C.p;
+      u.age += cdt;
+      u.dist = Math.hypot(u.x - p.x, u.z - p.z);
+      if (u.dist > 380 && u.role !== "jet" && u.role !== "gunship") { this.despawn(u); this.saveCtx(C); continue; }
+      if (u.dash) { this.dashStep(u, cdt, p); if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u); this.saveCtx(C); continue; }
+      if (u.shoved) { this.pose(u, cdt, Math.hypot(u.vx, u.vz)); this.saveCtx(C); continue; }
+      switch (u.role) {
+        case "heli": this.heliStep(u, cdt, p); break;
+        case "drone": this.droneStep(u, cdt, p); break;
+        case "jet": this.jetStep(u, cdt, p); break;
+        case "gunship": this.gunshipStep(u, cdt, p); break;
+        default: this.groundStep(u, cdt, p, city);
+      }
+      if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u);
+      this.saveCtx(C);
+    }
+    this.g = real;
+    this.units = this.units.filter(u => !u.gone);
+    this.separate();
+    this.aimStep(dt);
+    this.shotsStep(dt, dt, null);
+    for (const C of ctxs) { this.useCtx(C); this.roadblockStep(dt, C.p); this.saveCtx(C); }
+    // roadblocks whose car has gone (caught, left): stand them down
+    const live = new Set(ctxs.map(c => c.id));
+    for (const rb of this.roadblocks) if (!live.has(rb.tgt)) rb.done = true;
+    this.g = real; this.ctxId = "*";
+    this.roadblockStep(0, { x: 0, z: 0, vx: 0, vz: 0 });
+    this.ctxId = undefined;
+  }
+  /* A shot fired on another machine: play it here too (and don't send it back). */
+  remoteShot(k, d) {
+    const net = this.net; this.net = null;
+    try {
+      if (k === "w") { const u = this.byNid(d.u); if (u) this.warn(u, d.tx, d.tz, d.time, () => {}, d.ring || 0); }
+      else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u));
+      else if (k === "b") {
+        this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: 0.8, dmg: d.dmg, color: d.color });
+        const now = performance.now();
+        if (!(this.lastBurst > now - 160)) { this.lastBurst = now; this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(d.x, d.z, 4); }
+      } else if (k === "c") {
+        const sp = 120, dx = d.tx - d.x, dz = d.tz - d.z, dd = Math.hypot(dx, dz) || 1;
+        this.shots.push({ kind: "cannon", x: d.x, y: d.y, z: d.z, vx: dx / dd * sp, vy: 0, vz: dz / dd * sp, t: dd / sp + 0.1, dmg: d.dmg, radius: d.radius, tx: d.tx, tz: d.tz });
+        this.g.fx.muzzle(d.x, d.y, d.z);
+        this.g.audio && this.g.audio.cannon(d.x, d.z);
+      } else if (k === "r") {
+        this.shots.push({ kind: "round", x0: d.x0, y0: d.y0, z0: d.z0, x1: d.x1, y1: d.y1, z1: d.z1, px: d.x0, py: d.y0, pz: d.z0, t: 0, T: Math.hypot(d.x1 - d.x0, d.y1 - d.y0, d.z1 - d.z0) / 900, dmg: d.dmg, tracer: !!d.tracer });
+      }
+    } finally { this.net = net; }
+  }
+  byNid(n) { return this.units.find(u => !u.gone && (u.nid || u.id) === n) || null; }
 
   clear() {
     for (const u of this.units) this.despawn(u);

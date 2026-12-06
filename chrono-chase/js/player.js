@@ -19,15 +19,16 @@ export function newCarState(x = 0, z = 0, yaw = 0) {
 export function copyCar(s) { return Object.assign({}, s); }
 
 const _walls = [];
+const OFFS = [1.35, 0, -1.35];
 /* One physics step. `c` is { steer, throttle, brake, boost, rocket }.
    Returns impact speed of any wall hit this step (for damage and sound). */
-export function stepCar(s, c, dt, city) {
+export function stepCar(s, c, dt, city, T = CAR) {
   const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
   const lx = Math.cos(s.yaw), lz = -Math.sin(s.yaw);         // left
   let vf = s.vx * fx + s.vz * fz;
   let vs = s.vx * lx + s.vz * lz;
   const speed = Math.abs(vf);
-  const maxV = CAR.maxSpeed * (c.boost ? CAR.boostSpeedMul : 1);
+  const maxV = T.maxSpeed * (c.boost ? T.boostSpeedMul : 1);
 
   // steering eases in, and snaps back a little quicker
   const sr = Math.abs(c.steer) > Math.abs(s.steer) ? 7 : 10;
@@ -38,23 +39,25 @@ export function stepCar(s, c, dt, city) {
     let a = 0;
     const stunned = s.spinT > 0 || s.pinT > 0;
     if (c.throttle > 0 && !stunned) {
-      if (vf < -0.5) a = CAR.brake;
-      else a = CAR.accel * (c.boost ? 1.7 : 1) * c.throttle * Math.max(0, 1 - Math.pow(Math.max(0, vf) / maxV, 2.2)) + (vf < 12 ? 4 : 0);
+      if (vf < -0.5) a = T.brake;
+      else a = T.accel * (c.boost ? 1.7 : 1) * c.throttle * Math.max(0, 1 - Math.pow(Math.max(0, vf) / maxV, 2.2)) + (vf < 12 ? 4 : 0);
     }
     if (c.brake > 0) {
-      if (vf > 0.5) a -= CAR.brake * c.brake;
-      else if (vf > -CAR.reverseMax) a -= CAR.accel * 0.6 * c.brake;
+      if (vf > 0.5) a -= T.brake * c.brake;
+      else if (vf > -T.reverseMax) a -= T.accel * 0.6 * c.brake;
     }
     if (!c.throttle && !c.brake) a -= Math.sign(vf) * Math.min(Math.abs(vf) / dt, 1.4 + speed * 0.025);
     vf += a * dt;
     if (vf > maxV) vf = damp(vf, maxV, 1.3, dt);
 
     // ── drift ──
-    const want = vf > 0 ? smooth(CAR.driftOnSpeed[0], CAR.driftOnSpeed[1], vf) * smooth(CAR.driftOnSteer[0], CAR.driftOnSteer[1], Math.abs(s.steer)) : 0;
+    let want = vf > 0 ? smooth(T.driftOnSpeed[0], T.driftOnSpeed[1], vf) * smooth(T.driftOnSteer[0], T.driftOnSteer[1], Math.abs(s.steer)) : 0;
+    // handbrake (police drivers): the rear lets go whenever you ask
+    if (c.hand && vf > 6) { want = Math.max(want, smooth(6, 16, vf)); vf -= T.brake * 0.22 * dt; }
     s.drift = damp(s.drift, want, want > s.drift ? 5 : 2.2, dt);
 
     // ── yaw ──
-    const yawMax = lerp(CAR.yawRateLow, CAR.yawRateHigh, smooth(10, 50, speed)) * smooth(0, 7, speed);
+    const yawMax = lerp(T.yawRateLow, T.yawRateHigh, smooth(10, 50, speed)) * smooth(0, 7, speed);
     const target = s.steer * yawMax * Math.sign(vf || 1) * (1 + s.drift * 0.5);
     if (s.spinT > 0) {
       // spun out: the car rotates on its own and slides; the wheel does little
@@ -69,7 +72,7 @@ export function stepCar(s, c, dt, city) {
     }
 
     // ── lateral grip ──
-    const grip = lerp(CAR.gripRoad, CAR.gripDrift, s.drift);
+    const grip = lerp(T.gripRoad, T.gripDrift, s.drift);
     vs *= Math.exp(-grip * dt);
     vf *= Math.exp(-0.1 * s.drift * dt);                       // a drift scrubs a little speed
     s.pitch = damp(s.pitch || 0, 0, 8, dt);
@@ -82,8 +85,8 @@ export function stepCar(s, c, dt, city) {
     // on the rocket, the nose tipped forward (or back) aims part of the thrust
     // along the ground -- so a car that lifted off from a standstill can get going
     if (s.spool > 0.05) {
-      const push = CAR.rocketThrust * s.spool * Math.sin(s.pitch) * CAR.rocketTilt;
-      if ((push > 0 && vf < CAR.maxSpeed * 0.75) || (push < 0 && vf > -CAR.maxSpeed * 0.4)) vf += push * dt;
+      const push = T.rocketThrust * s.spool * Math.sin(s.pitch) * T.rocketTilt;
+      if ((push > 0 && vf < T.maxSpeed * 0.75) || (push < 0 && vf > -T.maxSpeed * 0.4)) vf += push * dt;
     }
   }
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
@@ -101,15 +104,15 @@ export function stepCar(s, c, dt, city) {
   }
 
   // ── rocket ──
-  s.spool = damp(s.spool, c.rocket ? 1 : 0, c.rocket ? 1 / CAR.rocketSpool : 8, dt);
-  const thrust = CAR.rocketThrust * s.spool;
+  s.spool = damp(s.spool, c.rocket ? 1 : 0, c.rocket ? 1 / T.rocketSpool : 8, dt);
+  const thrust = T.rocketThrust * s.spool;
 
   // ── move in slices short enough that no wall can be skipped ──
   const nSub = Math.max(1, Math.ceil(Math.hypot(s.vx, s.vz) * dt / 0.4));
   let hit = 0;
   for (let k = 0; k < nSub; k++) {
     s.x += s.vx * dt / nSub; s.z += s.vz * dt / nSub;
-    hit = Math.max(hit, collideWalls(s, city));
+    hit = Math.max(hit, collideWalls(s, city, T));
   }
 
   // ── ground, roofs and ramps ──
@@ -134,13 +137,13 @@ export function stepCar(s, c, dt, city) {
   if (s.onGround) {
     const slope = (hF - hR) / 2.6;
     const vSurf = vfNow * slope;
-    if (thrust > CAR.gravity) { s.onGround = false; s.vy = Math.max(s.vy, 0.5); }
+    if (thrust > T.gravity) { s.onGround = false; s.vy = Math.max(s.vy, 0.5); }
     else if (s.vy > vSurf + 1.2 && s.y > g - 0.05) { s.onGround = false; s.launched = 1; }   // off the lip
     else if (s.y > g + 0.6) { s.onGround = false; }                                           // the roof went out from under you
     else { s.vy = vSurf; s.y = g; }
   }
   if (!s.onGround) {
-    s.vy += (thrust - CAR.gravity) * dt;
+    s.vy += (thrust - T.gravity) * dt;
     s.y += s.vy * dt;
     s.air += dt;
     if (s.y <= g) {
@@ -153,13 +156,13 @@ export function stepCar(s, c, dt, city) {
   return hit;
 }
 
-function collideWalls(s, city) {
+function collideWalls(s, city, T) {
   let hit = 0;
   const nfx = Math.sin(s.yaw), nfz = Math.cos(s.yaw);
-  city.walls(s.x, s.z, 3.2, _walls);
+  city.walls(s.x, s.z, T.reach || 3.2, _walls);
   if (_walls.length) {
-    for (const off of [1.35, 0, -1.35]) {
-      const cx = s.x + nfx * off, cz = s.z + nfz * off, r = CAR.radius;
+    for (const off of T.offs || OFFS) {
+      const cx = s.x + nfx * off, cz = s.z + nfz * off, r = T.radius;
       for (const b of _walls) {
         if (s.y > b.h - 0.3 || s.y + 1.3 < (b.base || 0)) continue;
         const px = clamp(cx, b.x0, b.x1), pz = clamp(cz, b.z0, b.z1);

@@ -383,7 +383,8 @@ export class Audio {
     this.lastThrottle = car.throttle;
     // coasting down from high revs keeps spitting now and then
     if (car.throttle < 0.1 && this.rpm > 3600 && Math.random() < dt * 2.2) this.play("crackle", { vol: 0.12 + Math.random() * 0.1, bus: this.engBus, cap: 4, vary: 0.15 });
-    if (this.engS) this.engineSamples(t, this.rpm, car.boost ? 1 : thr, this.boostP);
+    if (car.engineOff) { if (this.engS) this.engS.out.gain.setTargetAtTime(0, t, 0.08); if (this.eng) this.eng.out.gain.setTargetAtTime(0, t, 0.08); }
+    else if (this.engS) this.engineSamples(t, this.rpm, car.boost ? 1 : thr, this.boostP);
     else if (this.eng) {
       const e = this.eng, rate = this.rpm / 1200;
       e.src.playbackRate.setTargetAtTime(rate, t, 0.02);

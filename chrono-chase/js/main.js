@@ -23,6 +23,7 @@ import { Music } from "./music.js";
 import { HUD, starSVG, paintStar, slotTiers } from "./hud.js";
 import { RunSave, Prefs } from "./save.js";
 import { fetchTop, submitScore, cleanName } from "./leaderboard.js";
+import { MP } from "./mp.js";
 import { CITY, CAR, SKILLS, SCORE, MAX_STARS, starHeat, AIR_ROLES, TIERS } from "./config.js";
 import { clamp, damp, wrapAngle, smooth, fmtInt } from "./util.js";
 
@@ -173,6 +174,7 @@ G.knock = (dx, dz, f) => {
 };
 G.smashProp = (p, vx, vy, vz) => smash(p, vx, vy, vz, false);
 G.onTakedown = u => {
+  if (G.mp && G.mp.game) return G.mp.onTakedown(u);
   if (G.mode !== "play" || u.crashed) return;
   addScore(SCORE.takedown * Math.max(1, Math.sqrt(u.def.mass || 1)));
   addHeat(12 + G.stars * 1.5);
@@ -188,6 +190,7 @@ G.onRoadblockEvaded = () => {
 };
 function addScore(pts) { G.score += pts * G.mult; }
 function addHeat(h) {
+  if (G.mp && G.mp.game) return G.mp.addHeat(h);
   if (G.stars >= MAX_STARS) return;
   G.heat += h;
   let s = G.stars;
@@ -293,9 +296,9 @@ function pause(on) {
   if (on && G.mode === "play") { setMode("pause"); showScreen("pauseScreen"); audio.silence(); saveNow(); }
   else if (!on && G.mode === "pause") { showScreen(null); startCountdown(); }
 }
-function saveNow() { if (G.mode === "play" || G.mode === "pause" || G.mode === "count") RunSave.write(snapshot()); }
+function saveNow() { if (G.mp) return; if (G.mode === "play" || G.mode === "pause" || G.mode === "count") RunSave.write(snapshot()); }
 addEventListener("pagehide", saveNow);
-document.addEventListener("visibilitychange", () => { if (document.hidden) { saveNow(); if (G.mode === "play") pause(true); } });
+document.addEventListener("visibilitychange", () => { if (document.hidden) { saveNow(); if (G.mode === "play" && !G.mp) pause(true); } });
 
 /* ── smashing props ──────────────────────────────────────────────────────── */
 const HEAVY = { streetlamp: 0.8, traffic_light: 0.78, bus_stop: 0.72, phone_booth: 0.8, vending: 0.78, planter_tree: 0.74, barrier: 0.82 };
@@ -312,6 +315,7 @@ function smash(p, vx, vy, vz, byPlayer) {
   fx.spark(p.x, 0.8, p.z, 10);
   if (p.type === "streetlamp" || p.type === "traffic_light") fx.spark(p.x, 7, p.z, 18, null, [1, 0.85, 0.6]);
   audio.smash(p.type, p.x, p.z);
+  if (byPlayer && G.mp) G.mp.sendProp(p, vx, vy, vz);
   if (!byPlayer || G.mode !== "play") return;
   G.stats.props = (G.stats.props || 0) + 1;
   addScore(SCORE.prop);
@@ -416,7 +420,8 @@ G.hitBuildings = (x, z, r, dmg, y = 0) => {
     else if (b.blastDmg > BUILDING_HP * 0.55) fx.smokePuff(x, Math.min(b.h, y + 2), z, 4, { s0: 2, s1: 9, life: 3, c: 0.12, a: 0.5, spread: 3, vy: 3 });
   }
 };
-function razeBuilding(b, c, shotDown) {
+function razeBuilding(b, c, shotDown, remote) {
+  if (G.mp && !remote) G.mp.sendRaze(b.id);
   city.raze(b);
   const cx = Math.max(b.x0, Math.min(b.x1, c.x)), cz = Math.max(b.z0, Math.min(b.z1, c.z));
   for (let k = 0; k < 5; k++) {
@@ -430,7 +435,7 @@ function razeBuilding(b, c, shotDown) {
   fx.smokePuff(cx, 2, cz, 30, { s0: 4, s1: 14, life: 4, c: 0.1, a: 0.6, spread: 10, vy: 4 });
   audio.collapse(cx, cz);
   cam.shake(1.3); G.flash = 0.25; post.U.uFlashCol.value.set(1, 0.6, 0.3);
-  if (shotDown) { G.hud.callout("BUILDING COLLAPSED", "warn"); return; }
+  if (shotDown || remote) { if (!remote) G.hud.callout("BUILDING COLLAPSED", "warn"); return; }
   G.hud.callout("DEMOLISHED", "good");
   addScore(500); addHeat(15);
 }
@@ -440,6 +445,7 @@ function copContacts(c) {
   const fx_ = Math.sin(c.yaw), fz = Math.cos(c.yaw);
   const sp = Math.hypot(c.vx, c.vz), velYaw = Math.atan2(c.vx, c.vz);
   let near = 0, close = 0, heliD = 0, heliX = 0, heliZ = 0, touch = false;
+  G.touchers = G.touchers || new Set(); G.touchers.clear();
   const sirens = [];
   for (const u of G.police.units) {
     if (u.gone) continue;
@@ -454,6 +460,7 @@ function copContacts(c) {
     const vt = u.rampRun ? 1.2 : 0;                    // a car jumping to meet you gets a little benefit of the doubt
     if (u.shoved) continue;                             // riding on your nose: the shove handles that contact (still moving = no arrest)
     if (d < u.len * 0.5 + 4 && c.y < (u.y || 0) + (u.hgt || 1.6) - 0.35 + vt && c.y + 1.2 + vt > (u.y || 0)) {
+      const ux0 = u.x, uz0 = u.z, uvx0 = u.vx, uvz0 = u.vz;
       const ufx = Math.sin(u.yaw), ufz = Math.cos(u.yaw);
       let hitV = 0, touching = false;
       for (const a of [1.2, -1.2]) for (const b of [u.len * 0.3, -u.len * 0.3]) {
@@ -474,10 +481,10 @@ function copContacts(c) {
           hitV = Math.max(hitV, -rv);
         }
       }
-      if (touching) touch = true;
+      if (touching) { touch = true; G.touchers.add(u.nid || u.id); }
       if (G.skills.boost && touching && u.def.hp < 5000) {
         // Surging into a car wrecks it -- and spins you
-        u.hp = 0;
+        hurtUnit(u, 1e6);
         spinOut(c, (Math.random() < 0.5 ? -1 : 1) * (4 + Math.random() * 2), 0.9);
         c.vx *= 0.6; c.vz *= 0.6;
         if (!(u.hitT > G.runTime - 0.6)) G.damage(10, "crash");
@@ -496,8 +503,9 @@ function copContacts(c) {
         // a hard hit throws you: off the ground for a moment, sliding on
         if (hitV > 16 && !G.shove && !(c.pinT > 0)) { c.onGround = false; c.vy = Math.max(c.vy, Math.min(6.5, (hitV - 16) * 0.22 + 1.5)); }
         // ramming a car doesn't wreck it; a motorbike is another matter
-        if (u.role === "moto" && hitV > 8) u.hp -= (hitV - 4) * 3;
+        if (u.role === "moto" && hitV > 8) hurtUnit(u, (hitV - 4) * 3);
       }
+      if (u.puppet && G.mp) G.mp.bump(u, u.x - ux0, u.z - uz0, u.vx - uvx0, u.vz - uvz0, u.recoil > 0.9);
     }
     // ── near misses: came within a car's width at speed, never touched ──
     const relV = Math.hypot(c.vx - u.vx, c.vz - u.vz);
@@ -532,6 +540,12 @@ function copContacts(c) {
   return { close, sirens, heliD, heli: heliD ? { d: heliD, x: heliX, z: heliZ } : null, touch };
 }
 
+function hurtUnit(u, n) {
+  if (G.mp && (u.puppet || u.local)) { if (u.puppet) G.mp.hitUnit(u, n); return; }
+  u.hp -= n;
+  if (G.mp) u.lastHitBy = G.mp.myNid;
+}
+
 /* ── being hit ──────────────────────────────────────────────────────────── */
 function spinOut(c, rate, t) {
   c.spinT = Math.max(c.spinT || 0, t);
@@ -549,7 +563,7 @@ function sideHit(c, u, hitV) {
     const g = u.goal;
     u.goal = null; u.lunging = false; u.cut = null; u.mode = "chase";
     G.lastDanger = G.runTime;
-    if (g === "block") { startShove(c, u, hitV); return; }
+    if (g === "block") { if (u.puppet) blockHit(c, u, hitV); else startShove(c, u, hitV); return; }
     if (usp < 5) return;
     if (g === "pin") {
       pinHit(c, u);
@@ -560,6 +574,13 @@ function sideHit(c, u, hitV) {
     return;
   }
   if (usp < 7) return;
+  if (u.ram && usp > 9) {
+    const ty = (u.x - c.x) * (u.vz / usp) - (u.z - c.z) * (u.vx / usp);
+    const along = (u.x - c.x) * Math.sin(c.yaw) + (u.z - c.z) * Math.cos(c.yaw);
+    if (Math.abs(along) < 0.9) pinHit(c, u); else spinOut(c, -Math.sign(ty || 1) * 6.5, 1.1);
+    G.lastDanger = G.runTime;
+    return;
+  }
   const across = Math.abs((u.vx / usp) * fx_ + (u.vz / usp) * fz) < 0.55;       // coming in at an angle, not along
   const nose = { x: u.x + ufx * u.len * 0.5, z: u.z + ufz * u.len * 0.5 };
   const toNose = { x: nose.x - c.x, z: nose.z - c.z };
@@ -594,6 +615,14 @@ function startShove(c, u, hitV) {
   u.shoved = true; u.recoil = 0;
   // square on, you push it straight; catch it off-centre and you swing round it
   if (hitV > 26 && Math.random() < 0.1 + Math.abs(side) / 1.8 * 0.7) spinOut(c, (side > 0 ? -1 : 1) * (3 + Math.random() * 2.5), 0.9);
+  if (hitV > 22) { c.onGround = false; c.vy = Math.max(c.vy, Math.min(4.5, (hitV - 22) * 0.15 + 1.5)); }
+  G.hud.callout("BLOCKED", "bad");
+  cam.shake(Math.min(1, 0.4 + hitV / 60));
+}
+function blockHit(c, u, hitV) {
+  const mp = 1.4, mu = Math.min(6, Math.max(1, u.def.mass || 1));
+  const pv = G.preV || { vx: c.vx, vz: c.vz };
+  c.vx = (mp * pv.vx + mu * u.vx) / (mp + mu); c.vz = (mp * pv.vz + mu * u.vz) / (mp + mu);
   if (hitV > 22) { c.onGround = false; c.vy = Math.max(c.vy, Math.min(4.5, (hitV - 22) * 0.15 + 1.5)); }
   G.hud.callout("BLOCKED", "bad");
   cam.shake(Math.min(1, 0.4 + hitV / 60));
@@ -725,10 +754,10 @@ function useSkill(kind) {
   const pink = kind === "rewind";
   if (pink && G.runTime - G.lastDanger < 1.6) G.missions.bump("rewind");
   if (!pink) phaseThrough([{ x: G.car.x, z: G.car.z }, ...res.path]);
-  G.stop = pink ? { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) }
+  G.stop = pink && !G.mp ? { kind, t: 0, len: 0.22 + SKILLS.freeze + 0.16, hit: 0.22, res, landed: false, from: copyCar(G.car) }
                : { kind, t: 0, len: 0.5, hit: 0, res, landed: false, from: copyCar(G.car), instant: true };
   fx.mirage(pink ? res.path : [{ x: G.car.x, y: G.car.y, z: G.car.z, yaw: G.car.yaw }, ...res.path], pink);
-  audio.timeStop(pink, SKILLS.freeze, !pink);
+  audio.timeStop(pink, SKILLS.freeze, !pink || !!G.mp);
   tile.classList.remove("fire"); void tile.offsetWidth; tile.classList.add("fire");
   G.stats[kind] = (G.stats[kind] || 0) + 1;
 }
@@ -739,7 +768,7 @@ function phaseThrough(path) {
     for (let k = 0; k < path.length - 1; k++) {
       const a = path[k], b = path[k + 1], dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
       const t = Math.max(0, Math.min(1, ((u.x - a.x) * dx + (u.z - a.z) * dz) / L2));
-      if (Math.hypot(a.x + dx * t - u.x, a.z + dz * t - u.z) < u.rad + 1.1) { u.hp = 0; n++; break; }
+      if (Math.hypot(a.x + dx * t - u.x, a.z + dz * t - u.z) < u.rad + 1.1) { hurtUnit(u, 1e6); n++; break; }
     }
   }
   if (n) G.hud.callout(n > 1 ? "PHASED THROUGH x" + n : "PHASED THROUGH", "good");
@@ -773,6 +802,10 @@ function stopScale(st) {
 
 /* ── fixed step ──────────────────────────────────────────────────────────── */
 function step(dt) {
+  if (G.mp && G.mp.game) return G.mp.step(dt);
+  racerStep(dt);
+}
+function racerStep(dt) {
   const c = G.car;
   let ts = 1;
   if (G.stop) {
@@ -802,6 +835,7 @@ function step(dt) {
   const wdt = dt * ts;
   const raw = G.auto ? G.auto(c) : { steer: input.steer, throttle: input.throttle, brake: input.brake, boost: input.boost, rocket: input.rocket };
   if (G.mode === "dying" || G.stalled > 0) raw.throttle = 0, raw.boost = false, raw.rocket = false, raw.brake = 0.5;
+  if (G.mp) G.mp.modControls(raw, wdt);
   const ctl = G.ctl = wdt > 0 ? G.skills.step(wdt, raw) : Object.assign(G.ctl, { steer: raw.steer, throttle: raw.throttle, brake: raw.brake });
   const cdt = wdt * (G.skills.boost ? SKILLS.shiftCopTime : 1);
   U.time.value += wdt; U.copTime.value += cdt;
@@ -848,7 +882,7 @@ function step(dt) {
   } else { fx.skids.mark(0, 0, 0, 0, -1); fx.skids.mark(1, 0, 0, 0, -1); }
 
   // the pursuit
-  G.police.update(wdt, cdt, c, G.stars);
+  if (!G.mp) G.police.update(wdt, cdt, c, G.stars);
   const cc = copContacts(c);
   G.contacts = cc;
   propCollisions(c);
@@ -878,15 +912,15 @@ function step(dt) {
   if (G.mode === "play") {
     // heat: being chased warms things up
     // just being chased only creeps the heat up; missions are what raise it
-    addHeat(wdt * (0.25 + G.stars * 0.012) * (1 + Math.min(1, G.copsNear / 3) * 0.3));
+    if (!G.mp) addHeat(wdt * (0.25 + G.stars * 0.012) * (1 + Math.min(1, G.copsNear / 3) * 0.3));
     const onRoof = c.onGround && c.y > 2.6 && !city.rampAt(c.x, c.z);
     if (onRoof) { G.roofT = (G.roofT || 0) + wdt; G.offRoofT = 0; } else { G.offRoofT = (G.offRoofT || 0) + wdt; if (G.offRoofT > 1) G.roofT = 0; }
     if (!G.camping && G.roofT > 3) { G.camping = true; G.hud.callout("AIR SUPPORT CALLED IN", "warn"); }
     if (G.camping && G.offRoofT > 4) { G.camping = false; G.hud.callout("AIR SUPPORT PULLING BACK", "warn"); G.police.airRetreat(); }
     // busted: four seconds touching a cop car
-    if (cc.touch) { G.bust += wdt / 4; G.lastDanger = G.runTime; }
+    if (cc.touch && !(G.bustImmune > 0)) { G.bust += wdt / 4; G.lastDanger = G.runTime; }
     else G.bust = Math.max(0, G.bust - wdt * 0.5);
-    if (G.bust >= 1) die("BUSTED");
+    if (G.bust >= 1) { if (G.mp) G.mp.busted([...G.touchers]); else die("BUSTED"); }
     // stalled engine, then a slow limp back to full
     if (G.stalled > 0) {
       G.stalled -= wdt;
@@ -904,7 +938,7 @@ function step(dt) {
     if (Math.random() < wdt * (bad ? 14 : 6)) fx.smokePuff(hx, c.y + 0.9, hz, 1, { c: bad ? 0.07 : 0.32, a: bad ? 0.5 : 0.28, s0: 0.4, s1: 2.6, life: 1.4, vy: 1.8, vx: -c.vx * 0.3, vz: -c.vz * 0.3 });
     if (bad && Math.random() < wdt * 3) fx.spark(hx, c.y + 0.7, hz, 3);
   }
-  tips(wdt);
+  if (!G.mp) tips(wdt);
 }
 
 /* ── first-run tips: one control at a time, timed to the run ──────────────── */
@@ -929,7 +963,7 @@ const _blk = [];
 function camBlockers(c) {
   _blk.length = 0;
   for (const u of G.police.units) {
-    if (u.gone || AIR_ROLES.has(u.role) || Math.abs(u.x - c.x) > 16 || Math.abs(u.z - c.z) > 16) continue;
+    if (u.gone || u.local || u === G.camTarget || AIR_ROLES.has(u.role) || Math.abs(u.x - c.x) > 16 || Math.abs(u.z - c.z) > 16) continue;
     _blk.push({ x: u.x, z: u.z, r: u.len * 0.5, h: (u.y || 0) + (u.hgt || 1.6) });
   }
   return _blk;
@@ -968,8 +1002,9 @@ let menuAng = 0;
 function frame(dtReal) {
   input.poll();
   if (input.mute) { const m = audio.toggleMute(); G.hud.callout(m ? "SOUND OFF" : "SOUND ON", "trick"); }
-  if (input.pause) { if (G.mode === "play") pause(true); else if (G.mode === "pause") pause(false); }
-  if (G.mode === "play") { if (input.warp) useSkill("warp"); if (input.rewind) useSkill("rewind"); }
+  if (G.mp) G.mp.frameInput(input);
+  if (input.pause) { if (G.mp && G.mp.game) G.mp.toggleMenu(); else if (G.mode === "play") pause(true); else if (G.mode === "pause") pause(false); }
+  if (G.mode === "play" && (!G.mp || G.mp.racerFree())) { if (input.warp) useSkill("warp"); if (input.rewind) useSkill("rewind"); }
 
   const live = G.mode === "play" || G.mode === "dying";
   if (live) {
@@ -978,6 +1013,7 @@ function frame(dtReal) {
     while (acc >= FIXED && n < 5) { step(FIXED); acc -= FIXED; n++; }
     if (n === 5) acc = 0;
   }
+  if (G.mp) G.mp.frame(dtReal);
   const c = G.car;
   const ts = G.stop ? stopScale(G.stop) : G.mode === "dying" ? 0.25 : live ? 1 : 0;
 
@@ -1015,7 +1051,9 @@ function frame(dtReal) {
   // car, camera, effects
   view.sync(c, dtReal * Math.max(ts, 0.05), { lightsUp: G.mode !== "boot" });
   let camera;
-  if (G.mode === "menu") {
+  if (G.camHook && G.camHook(cam.cam, dtReal)) {
+    camera = cam.cam;
+  } else if (G.mode === "menu") {
     menuAng += dtReal * 0.12;
     const r = 7.2;
     cam.cam.position.set(c.x + Math.sin(menuAng) * r, c.y + 1.5, c.z + Math.cos(menuAng) * r);
@@ -1033,7 +1071,7 @@ function frame(dtReal) {
     cam.cam.rotateZ(0.06 * Math.sin(k.t * 0.7));
     camera = cam.cam;
   } else {
-    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, blockers: camBlockers(c), boost: G.skills.boost, warpKick: (G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0) + (G.slowmo ? 0.45 * (1 - G.slowmo.t / 0.8) : 0), back: input.back });
+    camera = cam.update(c, dtReal * Math.max(ts, 0.08), { city, realDt: dtReal, blockers: camBlockers(c), boost: G.skills.boost, warpKick: (G.stop ? Math.sin(Math.min(1, G.stop.t / G.stop.len) * Math.PI) : 0) + (G.slowmo ? 0.45 * (1 - G.slowmo.t / 0.8) : 0), back: input.back, ...(G.camOpts || {}) });
   }
   fx.update(dtReal * Math.max(ts, G.cine ? 0.35 : 0), camera, c, c.spool, dtReal);
   fx.surgeTrail(c, G.skills.boost && ts > 0, dtReal * Math.max(ts, 0.05));
@@ -1086,7 +1124,7 @@ function frame(dtReal) {
   if (audio.ok) {
     audio.listener = { x: camera.position.x, z: camera.position.z, yaw: Math.atan2(c.x - camera.position.x, c.z - camera.position.z), vx: c.vx, vz: c.vz };
     const cc = G.contacts || { sirens: [], heliD: 0 };
-    if (live) audio.update(dtReal, { speed: sp, throttle: G.ctl.throttle, drift: c.drift, onGround: c.onGround, boost: G.skills.boost, rocket: c.spool, vy: c.vy },
+    if (live) audio.update(dtReal, { speed: sp, throttle: G.ctl.throttle, drift: c.drift, onGround: c.onGround, boost: G.skills.boost, rocket: c.spool, vy: c.vy, engineOff: !!G.engineOff },
       { sirens: G.mode === "play" ? cc.sirens : [], heli: cc.heli, gunship: G.police.units.find(u => u.role === "gunship" && !u.gone && !u.wreck), rain: rain.material.uniforms.uRate.value,
         jets: G.police.units.filter(u => u.role === "jet" && !u.gone && !u.wreck).map(u => ({ id: u.id, x: u.x, y: u.y, z: u.z, vx: u.vx, vy: u.vy || 0, vz: u.vz })) });
     const lvl = clamp(0.12 + G.copsNear * 0.07 + G.stars / 28 + (G.skills.boost ? 0.15 : 0), 0, 1);
@@ -1116,7 +1154,8 @@ function loop(t) {
 }
 
 /* ── screens ─────────────────────────────────────────────────────────────── */
-const SCREENS = ["titleScreen", "pauseScreen", "deadScreen", "boardScreen", "settingsScreen", "loadingScreen"];
+const SCREENS = ["titleScreen", "pauseScreen", "deadScreen", "boardScreen", "settingsScreen", "loadingScreen",
+  "mpScreen", "mpCreateScreen", "mpBrowseScreen", "mpLobbyScreen", "vehScreen", "mpMenu", "mpResults"];
 let screenBack = null;
 function showScreen(id, back) {
   for (const s of SCREENS) $(s).classList.toggle("show", s === id);
@@ -1200,6 +1239,8 @@ function bindUI() {
   click("btnDeadBoard", () => openBoard("deadScreen"));
   click("btnBoardBack", () => showScreen(screenBack || "titleScreen"));
   click("btnSettingsBack", () => showScreen(screenBack || "titleScreen"));
+  click("btnMulti", () => mp.openHub());
+  click("btnMmSettings", () => { syncSettings(); showScreen("settingsScreen", "mpMenu"); });
   $("deadForm").addEventListener("submit", async e => {
     e.preventDefault();
     const name = cleanName($("nameIn").value);
@@ -1218,6 +1259,23 @@ function syncSettings() {
   for (const k of ["master", "music", "sfx"]) $("vol_" + k).value = audio.vol[k];
   $("qualitySel").value = Prefs.get("quality", "auto");
   $("qualityNow").textContent = `RUNNING ${quality.toUpperCase()}`;
+}
+
+/* ── multiplayer ─────────────────────────────────────────────────────────── */
+const mp = new MP(G, {
+  racerStep, setMode, showScreen, startCountdown, toMenu, smash, razeBuilding, frame, hurtUnit,
+  view, cam, input, audio, music, city, fx, post, scene, sky, carFill,
+  roadblockEvaded: () => G.onRoadblockEvaded(), resetRacer: at => resetRacer(at)
+});
+/* A fresh getaway car for a multiplayer round (everything but the city). */
+function resetRacer(at) {
+  fx.skids.clear();
+  if (at) G.car = newCarState(at.x, at.z, at.yaw);
+  Object.assign(G, { score: 0, hp: CAR.hp, maxHp: CAR.hp, runTime: 0, distance: 0, bust: 0, copsNear: 0, stop: null, sprays: [], stats: {}, camping: false,
+    roofT: 0, offRoofT: 0, lastHurt: -9, lastDanger: -9, spunAt: -9, dmgFlash: 0, stalled: 0, recovering: false, cine: null, shove: null, straightT: 0, trail: [], weave: null });
+  document.body.classList.remove("arrest");
+  G.skills.reset();
+  G.missions.reset();
 }
 
 /* ── go ──────────────────────────────────────────────────────────────────── */

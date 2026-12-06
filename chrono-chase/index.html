@@ -62,6 +62,28 @@
 
 <div id="count"><div id="countN">3</div></div>
 
+<!-- ── multiplayer, in game ─────────────────────────────────────────────── -->
+<div id="mpHud" class="hidden">
+  <div id="tags"></div>
+  <div id="mpTop"><span id="mpTimer"></span><span id="mpFree"></span><span id="mpRole"></span></div>
+  <div id="mpFeed"></div>
+  <div id="reticle"><i></i><i></i><i></i><i></i></div>
+  <div id="copHud">
+    <div class="skills" id="copTiles">
+      <div class="tile hold" id="cbTile"><kbd>SHIFT</kbd><span class="nm" id="cbName">BOOST</span><i class="bar" id="cbBar"><b></b></i></div>
+      <div class="tile" id="cqTile"><kbd>Q</kbd><span class="nm" id="cqName"></span><i class="bar cd"><b></b></i></div>
+      <div class="tile pink" id="ceTile"><kbd>E</kbd><span class="nm" id="ceName"></span><i class="bar cd"><b></b></i></div>
+      <div class="tile hold" id="crTile"><kbd>R</kbd><span class="nm">RESET</span></div>
+    </div>
+    <div id="copLock"></div>
+  </div>
+  <div id="reviveBox"><span id="reviveTxt"></span><i class="bar"><b></b></i></div>
+  <div id="specBar"><span id="specLbl">SPECTATING</span><b id="specName"></b><em id="specHint">A / D TO SWITCH</em></div>
+  <div id="resetBox"><span>RESETTING</span><b id="resetN">3</b></div>
+  <div id="mpCenter"></div>
+</div>
+<div id="mpFlash"></div>
+
 <!-- ── title ───────────────────────────────────────────────────────────── -->
 <section class="screen" id="titleScreen">
   <div class="title-col">
@@ -70,6 +92,7 @@
     <nav class="menu">
       <button id="btnContinue" class="btn primary" hidden><span>CONTINUE</span><small id="continueInfo"></small></button>
       <button id="btnPlay" class="btn primary"><span>PLAY</span></button>
+      <button id="btnMulti" class="btn"><span>MULTIPLAYER</span></button>
       <button id="btnBoard" class="btn"><span>LEADERBOARD</span></button>
       <button id="btnSettings" class="btn"><span>SETTINGS</span></button>
       <a class="btn ghost" href="../"><span>BACK TO BROKEN GEMS</span></a>
@@ -141,6 +164,126 @@
     <nav class="menu row"><button id="btnSettingsBack" class="btn"><span>BACK</span></button></nav>
   </div>
 </section>
+
+<!-- ── multiplayer menus ──────────────────────────────────────────────── -->
+<section class="screen dim" id="mpScreen">
+  <div class="panel mp-hub">
+    <h2>MULTIPLAYER</h2>
+    <label class="mp-name"><span class="lab">YOUR NAME</span><input id="mpName" maxlength="16" spellcheck="false" placeholder="NAME" autocomplete="off"></label>
+    <div class="mp-big">
+      <button id="btnMpJoin" class="btn primary"><span>JOIN</span><small>BROWSE GAMES, OR ENTER A CODE</small></button>
+      <button id="btnMpCreate" class="btn"><span>CREATE</span><small>HOST A GAME FROM THIS BROWSER</small></button>
+    </div>
+    <div id="mpHubMsg" class="note err"></div>
+    <nav class="menu row"><button id="btnMpBack" class="btn"><span>BACK</span></button></nav>
+  </div>
+</section>
+
+<section class="screen dim" id="mpCreateScreen">
+  <div class="panel wide">
+    <h2>CREATE GAME</h2>
+    <label class="field"><span class="lab">LOBBY NAME</span><input id="mcName" maxlength="28" spellcheck="false" autocomplete="off"></label>
+    <div id="mcSettings" class="settings"></div>
+    <div id="mcMsg" class="note err"></div>
+    <nav class="menu row"><button id="btnMcGo" class="btn primary"><span>CREATE</span></button><button id="btnMcBack" class="btn"><span>BACK</span></button></nav>
+  </div>
+</section>
+
+<section class="screen dim" id="mpBrowseScreen">
+  <div class="panel xwide">
+    <h2>JOIN GAME</h2>
+    <div class="filters" id="mbFilters"></div>
+    <div class="lob-row lob-head"><span>LOBBY</span><span>PLAYERS</span><span>MODE</span><span>AI COPS</span><span>TIMER</span><span></span></div>
+    <div id="mbList" class="lob-list"></div>
+    <div class="mb-foot">
+      <div class="qj">
+        <button id="btnQuick" class="btn primary"><span>QUICK JOIN</span></button>
+        <label class="chk"><input type="checkbox" id="qjFilter"><i></i><span>FILTER</span></label>
+      </div>
+      <div class="mb-right">
+        <button id="btnJoinCode" class="btn"><span>JOIN WITH CODE</span></button>
+        <button id="btnMbRefresh" class="btn"><span>REFRESH</span></button>
+        <button id="btnMbBack" class="btn"><span>BACK</span></button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="screen dim" id="mpLobbyScreen">
+  <div class="panel xwide lobby">
+    <div class="lob-top">
+      <div class="lob-title"><h2 id="lbName">LOBBY</h2><div class="note" id="lbSub"></div></div>
+      <div class="lb-code">
+        <span class="lab">JOIN CODE</span><b id="lbCode">• • • • •</b>
+        <label class="switch" id="lbShowWrap"><input type="checkbox" id="lbShow"><i></i><span>SHOW CODE</span></label>
+      </div>
+    </div>
+    <div id="lbSettings" class="settings compact"></div>
+    <div class="teams" id="lbTeams">
+      <div class="team racer" data-team="racer"><h3>RACER</h3><div class="cards"></div><button class="add-ai" data-team="racer">+ ADD AI</button></div>
+      <div class="team neutral" data-team="neutral"><h3>NEUTRAL</h3><div class="cards"></div></div>
+      <div class="team police" data-team="police"><h3>POLICE</h3><div class="cards"></div><button class="add-ai" data-team="police">+ ADD AI</button></div>
+    </div>
+    <div class="lb-foot"><div class="note" id="lbHint"></div>
+      <nav class="menu row"><button id="btnLbStart" class="btn primary"><span>START</span></button><button id="btnLbLeave" class="btn"><span>LEAVE</span></button></nav>
+    </div>
+  </div>
+  <div id="lbCount"><b></b></div>
+</section>
+
+<section class="screen" id="vehScreen">
+  <div class="veh-side">
+    <div class="veh-head"><h2>CHOOSE A VEHICLE</h2><div class="note" id="vehNote"></div></div>
+    <div id="vehGroups"></div>
+  </div>
+  <div class="veh-info">
+    <h3 id="viName"></h3>
+    <p id="viBlurb"></p>
+    <div id="viStats" class="vstats"></div>
+    <div id="viAbil" class="vabil"></div>
+    <div id="viCtl" class="vctl"></div>
+    <button id="btnSpawn" class="btn primary"><span>DEPLOY</span><small id="spawnSub"></small></button>
+  </div>
+</section>
+
+<section class="screen dim" id="mpMenu">
+  <div class="panel">
+    <h2>MENU</h2>
+    <nav class="menu">
+      <button id="btnMmResume" class="btn primary"><span>RESUME</span></button>
+      <button id="btnMmVehicle" class="btn"><span>CHANGE VEHICLE</span></button>
+      <button id="btnMmSettings" class="btn"><span>SETTINGS</span></button>
+      <button id="btnMmLeave" class="btn"><span>LEAVE GAME</span></button>
+    </nav>
+    <p class="note">The game keeps running while this is open.</p>
+  </div>
+</section>
+
+<section class="screen dim" id="mpResults">
+  <div class="panel wide">
+    <h2 id="mrTitle"></h2>
+    <div class="note" id="mrWhy"></div>
+    <div id="mrTable"></div>
+    <div class="note" id="mrBack"></div>
+    <nav class="menu row"><button id="btnMrLobby" class="btn primary"><span>BACK TO LOBBY</span></button><button id="btnMrLeave" class="btn"><span>LEAVE</span></button></nav>
+  </div>
+</section>
+
+<div class="modal" id="codeModal"><div class="panel">
+  <h2>ENTER CODE</h2>
+  <div class="note" id="codeFor"></div>
+  <div class="code-boxes" id="codeBoxes"><input maxlength="1"><input maxlength="1"><input maxlength="1"><input maxlength="1"><input maxlength="1"></div>
+  <div id="codeMsg" class="note err"></div>
+  <nav class="menu row"><button id="btnCodeGo" class="btn primary"><span>JOIN</span></button><button id="btnCodeCancel" class="btn"><span>CANCEL</span></button></nav>
+</div></div>
+
+<div class="modal" id="waitModal"><div class="panel">
+  <h2 id="waitTitle">FINDING A GAME</h2>
+  <i class="spin"></i>
+  <div class="note" id="waitInfo"></div>
+  <div class="big-num" id="waitT"></div>
+  <nav class="menu row"><button id="btnWaitCancel" class="btn"><span>CANCEL</span></button></nav>
+</div></div>
 
 <section class="screen dim" id="loadingScreen"><div class="panel"><h2>LOADING RUN</h2></div></section>
 

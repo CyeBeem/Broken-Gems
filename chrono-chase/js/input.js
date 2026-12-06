@@ -32,6 +32,7 @@ export class Input {
     this.warp = this.tap("KeyQ");
     this.rewind = this.tap("KeyE");
     this.pause = this.tap("Escape", "KeyP");
+    this.lastTaps = new Set(this.tapped);
     this.mute = this.tap("KeyM");
     this.back = this.has("AltLeft", "AltRight");
 
