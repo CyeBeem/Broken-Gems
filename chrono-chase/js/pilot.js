@@ -60,6 +60,10 @@ export const VEH = {
   chrono:       { cls: "car",  q: "warp",       e: "snare",      blurb: "Steps through time to where they'll be. Slows their clock." }
 };
 
+/* Vehicles whose job is to get in front of the car: they drop things
+   behind themselves, or are the wall it hits. */
+const FRONT = new Set(["spikes", "barriers", "roadblock", "brace"]);
+
 /* What each ability is called and does. cd = seconds between uses. */
 export const ABIL = {
   spikes:      { name: "SPIKE STRIP", cd: 9, desc: "Drop a strip behind you" },
@@ -68,7 +72,7 @@ export const ABIL = {
   pit:         { name: "PIT", cd: 4, desc: "Sideswipe the way you're steering" },
   nitro:       { name: "NITRO", cd: 7, desc: "Three seconds of everything" },
   jturn:       { name: "J-TURN", cd: 3, desc: "Flip round on the spot" },
-  ram:         { name: "RAM", cd: 9, desc: "Charge: hits spin or pin them" },
+  ram:         { name: "RAM", cd: 9, desc: "Charge: a huge burst of speed, and hits spin or pin them" },
   brace:       { name: "BRACE", cd: 9, desc: "Lock down: an immovable wall" },
   taser:       { name: "TASER", cd: 6, range: 10, desc: "Zap a car close by: engine cut" },
   emp:         { name: "EMP", cd: 12, range: 15, desc: "Drain the energy of cars nearby" },
@@ -234,8 +238,16 @@ export class Pilot {
       const vR = Math.hypot(T.vx || 0, T.vz || 0), d = Math.hypot(T.x - s.x, T.z - s.z);
       const fast = Math.max(base, vR * 1.2 + 6);
       const behind = vR > 3 && ((s.x - T.x) * T.vx + (s.z - T.z) * T.vz) < 0;
-      const near = behind ? Math.max(18, Math.min(base, vR * 0.95)) : base;
-      want = lerp(near, fast, smooth(15, 45, d));
+      if (this.cls === "car" && (FRONT.has(this.v.q) || FRONT.has(this.v.e)) && vR > 3) {
+        // a blocker: quick past them from behind, able to hold station just
+        // in front, its own pace once well clear ahead
+        const a = ((s.x - T.x) * T.vx + (s.z - T.z) * T.vz) / vR;
+        const hold = lerp(Math.max(base, vR * 1.05), base, smooth(30, 70, a));
+        want = lerp(fast, hold, smooth(-6, 8, a));
+      } else {
+        const near = behind ? Math.max(18, Math.min(base, vR * 0.95)) : base;
+        want = lerp(near, fast, smooth(15, 45, d));
+      }
     }
     this.capV = this.capV == null ? want : damp(this.capV, want, 1.5, dt);
     return this.capV;
@@ -247,7 +259,7 @@ export class Pilot {
     let Tc = T;
     const locked = this.fx.brace || this.deployed;
     if (this.fx.nitro) Tc = Object.assign({}, T, { maxSpeed: T.maxSpeed * 1.32, accel: T.accel * 2.3 });
-    if (this.fx.ram) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * 1.12, accel: Tc.accel * 2.6, yawRateLow: Tc.yawRateLow * 0.8, yawRateHigh: Tc.yawRateHigh * 0.8 });
+    if (this.fx.charge) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * 1.6, accel: Tc.accel * 4.5, yawRateLow: Tc.yawRateLow * 0.8, yawRateHigh: Tc.yawRateHigh * 0.8 });
     // keeping up with the getaway car (see chaseMax)
     const mul = this.chaseMax(dt, T.maxSpeed) / T.maxSpeed;
     if (Math.abs(mul - 1) > 0.01) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * mul, accel: Tc.accel * Math.max(1, 1 + (mul - 1) * 1.5) });
@@ -492,7 +504,13 @@ export class Pilot {
         const dir = Math.abs(this.steerNow || 0) > 0.2 ? Math.sign(this.steerNow) : 1;
         s.yawRate += dir * 9.5; s.drift = 1; this.fx.jturn = 0.4; return true;
       }
-      case "ram": this.fx.ram = 2.6; M.say("RAM", "trick"); M.audio.crackle(0.1); return true;
+      case "ram": {
+        // a big shove forward on top of the higher top speed: really get on them
+        this.fx.ram = this.fx.charge = 3; M.say("RAM", "trick"); M.audio.crackle(0.1);
+        if (s.onGround !== false) { s.vx += fx * 9; s.vz += fz * 9; }
+        const r = rear(0.5); M.vfx({ k: "spark", x: r[0], y: r[1], z: r[2], n: 12, c: [1, 0.55, 0.2], snd: ["crackle", 0.1] });
+        return true;
+      }
       case "brace": this.fx.brace = 4; M.say("BRACED", "trick"); M.audio.crash(0.35, s.x, s.z); M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: u.len * 0.45, snd: ["crash", 0.35, s.x, s.z] }); return true;
       case "deploy": this.deployed = !this.deployed; M.say(this.deployed ? "DEPLOYED" : "MOBILE", "trick"); M.audio.crash(0.3, s.x, s.z); M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: u.len * 0.45 }); return true;
       case "hop": {
