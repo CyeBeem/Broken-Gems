@@ -18,6 +18,25 @@ const POLICE_LIGHTS = new Set(["cruiser", "interceptor", "suv", "pickup", "van",
   "swat", "armored", "ramtruck", "jeep", "hovercruiser", "chrono", "heli", "heavyheli", "drone"]);
 
 const _walls = [];
+const _lv = new THREE.Vector3();
+
+/* A searchlight for a helicopter model that wasn't built with one: a lamp
+   hung under the chin. */
+const LAMP = {
+  house: new THREE.CylinderGeometry(0.17, 0.21, 0.38, 14).rotateX(Math.PI / 2),
+  lens: new THREE.CircleGeometry(0.15, 14).translate(0, 0, 0.195),
+  mount: new THREE.CylinderGeometry(0.06, 0.08, 0.2, 8),
+  houseMat: new THREE.MeshStandardMaterial({ color: 0x1c1f24, roughness: 0.5, metalness: 0.7 }),
+  lensMat: new THREE.MeshBasicMaterial({ color: 0xeaf2ff })
+};
+function chinOf(geo) {
+  if (!geo.boundingBox) geo.computeBoundingBox();
+  const bb = geo.boundingBox, P = geo.attributes.position, z0 = bb.max.z * 0.35, z1 = bb.max.z * 0.7;
+  let y = Infinity;
+  for (let i = 0; i < P.count; i++) { const z = P.getZ(i); if (Math.abs(P.getX(i)) < 0.3 && z > z0 && z < z1) y = Math.min(y, P.getY(i)); }
+  if (!isFinite(y)) y = bb.min.y + 0.6;
+  return new THREE.Vector3(0, y, (z0 + z1) / 2);
+}
 /* An interception goes for one of three things, picked evenly:
      block  get into the lane first and be the wall they hit
      pin    T-bone the middle of the car and hold it there
@@ -74,6 +93,8 @@ export class Police {
   }
 
   // ── spawning ──────────────────────────────────────────────────────────────
+  /* k fog-lengths away (the city starts to dissolve at 1.18, gone by 1.56). */
+  fogEdge(k) { const f = this.g.scene && this.g.scene.fog; return f ? k / f.density : 0; }
   rosterFor(stars, air) {
     const out = [];
     for (const [t, d] of Object.entries(UNITS)) {
@@ -100,7 +121,8 @@ export class Police {
       // mostly ahead, on the cross streets -- that is where a chase is won or lost
       const ahead = Math.hypot(p.vx, p.vz) > 8 && this.r() < 0.72;
       const a = Math.atan2(p.vx, p.vz) + (ahead ? (this.r() - 0.5) * Math.PI * 1.1 : Math.PI + (this.r() - 0.5) * Math.PI * 0.9);
-      const d = (ahead ? 130 : 110) + this.r() * 70;
+      // out past the edge of what you can see, so nothing pops into view
+      const d = Math.max((ahead ? 130 : 110) + this.r() * 70, this.fogEdge(1.3));
       let x = p.x + Math.sin(a) * d, z = p.z + Math.cos(a) * d;
       if (air) return { x, z, yaw: Math.atan2(p.x - x, p.z - z) };
       // snap onto the nearest road line, away from the junction
@@ -131,6 +153,7 @@ export class Police {
       len: tpl.extras.length || 5, wid: tpl.extras.width || 2, hgt: tpl.extras.height || 1.6, hover: def.role === "hover" || def.role === "chrono",
       local: !!opts.local, puppet: !!opts.puppet, nid: opts.nid || 0, tgt: this.ctxId
     };
+    if (def.role === "heli") this.fitLamp(u, tpl);
     if (opts.local || opts.puppet) { u.mode = "chase"; u.vx = u.vz = 0; }
     u.rad = Math.max(0.85, u.wid * 0.5);
     if (!air && !u.parked && !u.local && !u.puppet) { const sp = def.speed * 0.6; u.vx = Math.sin(u.yaw) * sp; u.vz = Math.cos(u.yaw) * sp; }
@@ -256,8 +279,10 @@ export class Police {
     const onZ = city.onRoadZ(p.x) && !city.onRoadX(p.z), onX = city.onRoadX(p.z) && !city.onRoadZ(p.x);
     if (!onZ && !onX) return false;
     let x, z, axis;
-    if (onZ) { axis = "z"; x = city.roadLine(p.x); z = p.z + Math.sign(p.vz) * clamp(Math.abs(p.vz) * 5, 70, 220); }
-    else { axis = "x"; z = city.roadLine(p.z); x = p.x + Math.sign(p.vx) * clamp(Math.abs(p.vx) * 5, 70, 220); }
+    // set up beyond where the city fades in, so it's there as you come to it
+    const ahead = Math.max(clamp(Math.abs(onZ ? p.vz : p.vx) * 5, 70, 220), this.fogEdge(1.6));
+    if (onZ) { axis = "z"; x = city.roadLine(p.x); z = p.z + Math.sign(p.vz) * ahead; }
+    else { axis = "x"; z = city.roadLine(p.z); x = p.x + Math.sign(p.vx) * ahead; }
     // keep it off the junction itself
     const run = axis === "z" ? z : x, seg = Math.floor(run / P) * P + P / 2, tl = run - seg;
     if (Math.abs(tl) > P / 2 - CITY.BLOCK_EDGE - 6) { const v = seg + Math.sign(tl) * (P / 2 - CITY.BLOCK_EDGE - 8); if (axis === "z") z = v; else x = v; }
@@ -356,9 +381,26 @@ export class Police {
   }
   /* Where a unit's guns are: under the nose of anything that flies, on the
      roof of anything that drives. */
+  /* The end of a unit's gun barrel, in the world (turreted units). */
+  barrelTip(u) {
+    const b = u.h.barrel || u.h.turret;
+    if (!b || !u.obj) return null;
+    const m = b.children.find(c => c.isMesh) || b;
+    let tip = b.userData.tip;
+    if (!tip) {
+      if (m.geometry) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); const bb = m.geometry.boundingBox; tip = new THREE.Vector3((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, bb.max.z); }
+      else tip = new THREE.Vector3(0, 0, 1);
+      b.userData.tip = tip;
+    }
+    u.obj.updateMatrixWorld(true);
+    _lv.copy(tip).applyMatrix4(m.matrixWorld);
+    return { x: _lv.x, y: _lv.y, z: _lv.z };
+  }
   muzzleOf(u) {
     const fx = Math.sin(u.yaw), fz = Math.cos(u.yaw);
     if (AIR_ROLES.has(u.role)) return { x: u.x + fx * Math.min(3, u.len * 0.3), y: (u.y || 0) - 0.7, z: u.z + fz * Math.min(3, u.len * 0.3) };
+    const t = this.barrelTip(u);
+    if (t) return t;
     const a = u.aim ?? u.yaw;
     return { x: u.x + Math.sin(a) * 0.6, y: (u.y || 0) + Math.min(2.6, (u.hgt || 1.6)) + 0.15, z: u.z + Math.cos(a) * 0.6 };
   }
@@ -371,6 +413,8 @@ export class Police {
     if (AIR_ROLES.has(u.role)) { const side = this.podSide = -(this.podSide || 1); return { x: u.x + fx * 1.2 + lx * side * 1.7, y: y - 0.9, z: u.z + fz * 1.2 + lz * side * 1.7, k: "rocket" }; }
     const a = u.aim ?? u.yaw;
     if (u.def && u.def.salvo) return { x: u.x - fx * u.len * 0.15 + lx * (this.r() - 0.5) * 1.4, y: y + (u.hgt || 2.4) + 0.4, z: u.z - fz * u.len * 0.15 + lz * (this.r() - 0.5) * 1.4, k: "arty" };
+    const t = this.barrelTip(u);
+    if (t) return { x: t.x, y: t.y, z: t.z, k: "arty" };
     return { x: u.x + Math.sin(a) * u.len * 0.55, y: y + (u.hgt || 2.4) * 0.8, z: u.z + Math.cos(a) * u.len * 0.55, k: "arty" };
   }
   shell(x, z, delay, radius, damage, from, o) {
@@ -413,8 +457,8 @@ export class Police {
   /* A cannon round leaves the end of the barrel (turret height, out along
      the way the turret points) and drops onto the street where it's aimed. */
   cannon(u, tx, tz, dmg, radius) {
-    const a = u.aim ?? u.yaw, m = this.muzzleOf(u), reach = Math.max(1.5, (u.len || 5) * 0.45);
-    const ox = m.x + Math.sin(a) * reach, oy = m.y - 0.35, oz = m.z + Math.cos(a) * reach;
+    const a = u.aim ?? u.yaw, t = this.barrelTip(u), m = t || this.muzzleOf(u), reach = t ? 0.2 : Math.max(1.5, (u.len || 5) * 0.45);
+    const ox = m.x + Math.sin(a) * reach, oy = m.y - (t ? 0 : 0.35), oz = m.z + Math.cos(a) * reach;
     if (this.net) this.net("c", { x: ox, y: oy, z: oz, tx, tz, dmg, radius });
     this.cannonShot(ox, oy, oz, tx, tz, dmg, radius);
   }
@@ -1192,11 +1236,47 @@ export class Police {
   }
 
   // ── shared ────────────────────────────────────────────────────────────────
+  fitLamp(u, tpl) {
+    if (u.h.spotlight) return;
+    const at = tpl._chin || (tpl._chin = chinOf(tpl.body));
+    const lamp = new THREE.Object3D();
+    lamp.position.set(at.x, at.y - 0.26, at.z);
+    lamp.add(new THREE.Mesh(LAMP.house, LAMP.houseMat), new THREE.Mesh(LAMP.lens, LAMP.lensMat));
+    const mount = new THREE.Mesh(LAMP.mount, LAMP.houseMat);
+    mount.position.set(at.x, at.y - 0.08, at.z);
+    u.obj.add(mount, lamp);
+    lamp.userData.base = lamp.quaternion.clone();
+    u.h.spotlight = lamp;
+  }
   pose(u, dt, vf) {
     const o = u.obj;
     o.position.set(u.x, u.y, u.z);
     o.rotation.order = "YXZ";
     o.rotation.set(u.tilt ? u.tilt.x : 0, u.yaw, u.tilt ? u.tilt.z : 0);
+    // the searchlight turns to face where it's shining; the beam starts at its lens
+    const sp = u.h.spotlight;
+    if (sp) {
+      if (u.spot) {
+        o.updateMatrixWorld(true);
+        sp.lookAt(_lv.set(u.spot.x, this.g.city.surfaceAt(u.spot.x, u.spot.z, 999), u.spot.z));
+        sp.updateMatrixWorld(true);
+        _lv.set(0, 0, 0.24).applyMatrix4(sp.matrixWorld);
+        u.spotO = { x: _lv.x, y: _lv.y, z: _lv.z };
+      } else if (u.spotO) { sp.quaternion.copy(sp.userData.base); u.spotO = null; }
+    }
+    // boost flames out of the back, and the glow of a ram charge on the nose
+    if ((u.boosting || u.ram) && !u.preview && dt > 0 && !AIR_ROLES.has(u.role)) {
+      const fx = this.g.fx, sx = Math.sin(u.yaw), sz = Math.cos(u.yaw), lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw), y = (u.y || 0);
+      if (u.boosting) for (const k of u.role === "moto" ? [0] : [-1, 1]) {
+        if (Math.random() > dt * 40) continue;
+        const bx = u.x - sx * (u.len * 0.5 + 0.1) + lx * k * u.wid * 0.28, bz = u.z - sz * (u.len * 0.5 + 0.1) + lz * k * u.wid * 0.28;
+        fx.glow.add({ x: bx, y: y + 0.45, z: bz, vx: -sx * 9 + (u.vx || 0), vy: 0.3, vz: -sz * 9 + (u.vz || 0), life: 0.16, s0: 0.55, s1: 0.1, r: 0.6, g: 1.3, b: 3.2, a: 1, shape: 0, drag: 2 });
+      }
+      if (u.ram && Math.random() < dt * 30) {
+        const nx = u.x + sx * (u.len * 0.5 + 0.15), nz = u.z + sz * (u.len * 0.5 + 0.15), o = (Math.random() - 0.5) * u.wid * 0.8;
+        fx.glow.add({ x: nx + lx * o, y: y + 0.6, z: nz + lz * o, vx: u.vx || 0, vy: 0.6, vz: u.vz || 0, life: 0.2, s0: 0.8, s1: 0.2, r: 3, g: 1.1, b: 0.3, a: 1, shape: 0 });
+      }
+    }
     u.spin = (u.spin || 0) + (vf / ((u.def.wheelR) || 0.4)) * dt;
     for (const w of u.h.wheels) { w.quaternion.copy(w.userData.base); w.rotateX(u.spin); }
     for (const r of u.h.rotors) {
@@ -1421,7 +1501,10 @@ export class Police {
     const lit = this.units.filter(u => !u.gone && !u.wreck && u.lights && !AIR_ROLES.has(u.role) && u.dist < 120)
       .sort((a, b) => a.dist - b.dist).slice(0, 8);
     const spots = this.units.filter(u => !u.gone && !u.wreck && u.spot && !u.preview).slice(0, 3)
-      .map(u => ({ x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.2, ox: u.x + Math.sin(u.yaw) * Math.min(3, u.len * 0.3), oy: (u.y || 0) - 0.9, oz: u.z + Math.cos(u.yaw) * Math.min(3, u.len * 0.3), sy: this.g.city.surfaceAt(u.spot.x, u.spot.z, 999) }));
+      .map(u => {
+        const o = u.spotO || { x: u.x + Math.sin(u.yaw) * Math.min(3, u.len * 0.3), y: (u.y || 0) + 0.3, z: u.z + Math.cos(u.yaw) * Math.min(3, u.len * 0.3) };
+        return { x: u.spot.x, z: u.spot.z, r: 7.5, i: 1.0, ox: o.x, oy: o.y, oz: o.z, sy: this.g.city.surfaceAt(u.spot.x, u.spot.z, 999) };
+      });
     return { lit, spots };
   }
 

@@ -392,8 +392,10 @@ export class City {
           vec3 spotL = vec3(0.0);
           for (int k = 0; k < 3; k++) {
             if (uSpots[k].w < 0.01) continue;
-            float d = distance(w, uSpots[k].xy);
-            spotL += vec3(0.85, 0.92, 1.0) * (1.0 - smoothstep(uSpots[k].z * 0.75, uSpots[k].z, d)) * uSpots[k].w;
+            // a hot middle that falls away to a soft rim, like a real lamp's pool
+            float q = distance(w, uSpots[k].xy) / uSpots[k].z;
+            float pool = (1.0 - smoothstep(0.6, 1.0, q)) * (0.45 + 0.75 * (1.0 - q * q));
+            spotL += vec3(0.86, 0.93, 1.0) * pool * uSpots[k].w;
           }
           diffuseColor.rgb = alb;
           copL = copL / (1.0 + max(copL.r, max(copL.g, copL.b)) * 0.5);

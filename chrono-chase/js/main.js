@@ -122,19 +122,66 @@ const lampLights = [0, 1].map(() => { const l = new THREE.PointLight(0xffb878, 0
 const carFill = new THREE.PointLight(0x8a7cff, 5, 16, 1.2); scene.add(carFill);
 const copLights = (quality === "low" ? [0] : [0, 1]).map(() => { const l = new THREE.PointLight(0xff2030, 0, 24, 2); scene.add(l); return l; });
 const nearLamps = [];
-/* Searchlight beams: a soft cone from the aircraft down to the pool of light
-   it throws, so you can see where the light comes from. */
+/* Searchlights: a lamp on the helicopter throws a cone of light, thin at
+   the lens and widening to the pool on the ground. The cone is the light in
+   the hazy air (brightest near the lamp); the lens glares when it points
+   your way; and a real spot light lights whatever is in the pool, cars and
+   walls included, not just the road. */
+// The cone is shaded as light in the air: each pixel adds up the light along
+// its line of sight through the cone -- a soft core and faint edge, strong
+// where it is still narrow at the lamp, thinning as it spreads -- so it looks
+// right from the side, from below, and looking down it from behind.
 const beamMat = new THREE.ShaderMaterial({
-  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
-  uniforms: { uA: { value: 1.5 } },
-  vertexShader: `varying float vY; varying vec3 vN; varying vec3 vV;
-    void main() { vY = uv.y; vec4 mv = modelViewMatrix * vec4(position, 1.0); vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix * mv; }`,
-  fragmentShader: `uniform float uA; varying float vY; varying vec3 vN; varying vec3 vV;
-    void main() { float rim = abs(dot(normalize(vN), normalize(vV))); float a = uA * pow(rim, 1.5) * (0.05 + 0.2 * vY); gl_FragColor = vec4(0.85, 0.92, 1.0, a); }`
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide, fog: false,
+  uniforms: { uA: { value: 0.55 }, uO: { value: new THREE.Vector3() }, uDir: { value: new THREE.Vector3(0, 0, 1) }, uLen: { value: 1 }, uR0: { value: 0.15 }, uR: { value: 6 }, uFog: { value: 0.006 } },
+  vertexShader: `varying vec3 vW;
+    void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  fragmentShader: `uniform float uA, uLen, uR0, uR, uFog; uniform vec3 uO, uDir; varying vec3 vW;
+    void main() {
+      // where the line of sight enters the cone: this back face is where it
+      // leaves, the other root of the ray/cone equation is where it came in
+      vec3 E = cameraPosition, v = normalize(vW - E);
+      float s1 = length(vW - E), s0 = 0.0;
+      float tanA = (uR - uR0) * 1.25 / uLen;
+      vec3 A = uO - uDir * (uR0 * 1.25 / tanA);
+      float cos2 = 1.0 / (1.0 + tanA * tanA);
+      vec3 co = E - A;
+      float va = dot(v, uDir), ca = dot(co, uDir);
+      float qa = va * va - cos2, qb = 2.0 * (va * ca - cos2 * dot(v, co)), qc = ca * ca - cos2 * dot(co, co);
+      float disc = qb * qb - 4.0 * qa * qc;
+      bool inside = ca > 0.0 && qc > 0.0;
+      if (!inside && disc > 0.0 && abs(qa) > 1e-6) {
+        float sq = sqrt(disc), ra = (-qb - sq) / (2.0 * qa), rb = (-qb + sq) / (2.0 * qa);
+        float other = abs(ra - s1) > abs(rb - s1) ? ra : rb;
+        float tIn = dot(E + v * other - uO, uDir);
+        if (other > 0.0 && other < s1 && tIn >= 0.0) s0 = other;
+        else if (abs(va) > 1e-4) { float sp = dot(uO - E, uDir) / va; if (sp > 0.0 && sp < s1) s0 = sp; }
+      }
+      s0 = max(s0, s1 - (uLen + 2.5 * uR));
+      vec3 stp = v * (s1 - s0) / 24.0;
+      float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      vec3 p = E + v * s0 + stp * jit;
+      float sum = 0.0, ds = length(stp);
+      for (int i = 0; i < 24; i++) {
+        vec3 o = p - uO;
+        float t = dot(o, uDir), k = t / uLen;
+        if (k > 0.0 && k < 1.0) {
+          float r = mix(uR0, uR, k), q = length(o - t * uDir) / r;
+          sum += exp(-q * q * 2.6) * (0.5 / r) * (1.0 - 0.55 * k) * ds;
+        }
+        p += stp;
+      }
+      float fogK = exp(-pow(uFog * length(cameraPosition - uO), 2.0));
+      gl_FragColor = vec4(0.86, 0.93, 1.0, min(0.85, uA * sum) * fogK);
+    }`
 });
-const beamGeo = new THREE.CylinderGeometry(0.35, 1, 1, 28, 1, true).translate(0, -0.5, 0).rotateX(-Math.PI / 2);
-const beams = [0, 1, 2].map(() => { const m = new THREE.Mesh(beamGeo, beamMat); m.visible = false; m.frustumCulled = false; m.renderOrder = 5; scene.add(m); return m; });
+const beamGeo = new THREE.CylinderGeometry(0.03, 1, 1, 32, 1, true).translate(0, -0.5, 0).rotateX(-Math.PI / 2);
+const beams = [0, 1, 2].map(() => { const m = new THREE.Mesh(beamGeo, beamMat.clone()); m.visible = false; m.frustumCulled = false; m.renderOrder = 5; scene.add(m); return m; });
+const spotLight = new THREE.SpotLight(0xe2ecff, 0, 160, 0.3, 0.6, 1.15);
+scene.add(spotLight, spotLight.target);
+const _bd = new THREE.Vector3(), _bc = new THREE.Vector3();
 function drawBeams(spots) {
+  let best = null, bestD = Infinity;
   beams.forEach((m, k) => {
     const s = spots[k];
     if (!s || s.ox === undefined) { m.visible = false; return; }
@@ -143,8 +190,25 @@ function drawBeams(spots) {
     m.visible = true;
     m.position.set(s.ox, s.oy, s.oz);
     v3.set(tx, ty, tz); m.lookAt(v3);
-    m.scale.set(s.r * 0.78, s.r * 0.78, d);
+    const R = s.r * 0.8, U = m.material.uniforms;
+    m.scale.set(R * 1.25, R * 1.25, d);
+    U.uO.value.set(s.ox, s.oy, s.oz); U.uDir.value.set(tx - s.ox, ty - s.oy, tz - s.oz).normalize();
+    U.uLen.value = d; U.uR.value = R; U.uR0.value = 0.18; U.uFog.value = scene.fog ? scene.fog.density : 0.006;
+    // the lens: a glare that grows when the lamp is pointed at the camera
+    _bd.set(tx - s.ox, ty - s.oy, tz - s.oz).normalize();
+    _bc.copy(cam.cam.position).sub(m.position);
+    const cd = _bc.length(), face = Math.max(0, _bd.dot(_bc.divideScalar(cd || 1)));
+    const g = 0.5 + 2.2 * Math.pow(face, 6);
+    fx.glow.add({ x: s.ox, y: s.oy, z: s.oz, vx: 0, vy: 0, vz: 0, life: 0.05, s0: 0.9 * g, s1: 0.9 * g, r: 2.4, g: 2.6, b: 3, a: 1, shape: 0 });
+    const toCam = Math.hypot(s.x - cam.cam.position.x, s.z - cam.cam.position.z);
+    if (toCam < bestD) { bestD = toCam; best = { s, d, R, tx, ty, tz }; }
   });
+  if (best) {
+    spotLight.position.set(best.s.ox, best.s.oy, best.s.oz);
+    spotLight.target.position.set(best.tx, best.ty, best.tz);
+    spotLight.angle = clamp(Math.atan(best.R * 1.1 / best.d), 0.06, 0.7);
+    spotLight.intensity = 1600;
+  } else spotLight.intensity = 0;
 }
 
 const cam = new ChaseCam(viewW() / viewH());

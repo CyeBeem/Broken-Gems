@@ -145,6 +145,7 @@ export class Pilot {
     this.energy = 100; this.sinceBoost = 9;
     this.hp = this.def.hp; this.maxHp = this.def.hp;
     this.fx = {};               // running effects: name -> seconds left
+    this.timers = [];           // things that happen a moment later (a thrown strip landing)
     this.heat = 0;              // jet guns
     this.lock = null;
     this.dead = false;
@@ -167,6 +168,7 @@ export class Pilot {
 
   /* ── per fixed step ───────────────────────────────────────────────────── */
   step(dt, I) {
+    if (this.timers.length) this.timers = this.timers.filter(T => (T.t -= dt) > 0 || (T.fn(), false));
     if (this.dead || !this.u) return;
     this.steerNow = I.steer;
     for (const k in this.fx) { this.fx[k] -= dt; if (this.fx[k] <= 0) { delete this.fx[k]; this.endFx(k); } }
@@ -186,8 +188,6 @@ export class Pilot {
       case "gunship": this.gunshipStep(dt, I); break;
       default: this.driveStep(dt, I);
     }
-    if (this.fx.harpoonLine) this.drawHarpoon();
-    if (this.drops) this.dropStep(dt);
     this.sync(dt);
   }
   reloadMul(k) { return this.deployed && k === "q" ? 2 : 1; }      // deployed artillery reloads twice as fast
@@ -378,70 +378,90 @@ export class Pilot {
     const L = this.lock, inRange = r => L && Math.hypot(L.x - s.x, L.z - s.z) <= r;
     const need = r => { if (!inRange(r)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; } return true; };
     const grid = yaw => Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
+    // points on the vehicle things come out of
+    const rear = (up = 0.9) => [s.x - fx * (u.len * 0.5 + 0.2), s.y + up, s.z - fz * (u.len * 0.5 + 0.2)];
+    const nose = (up = 0.8) => [s.x + fx * (u.len * 0.5 + 0.2), s.y + up, s.z + fz * (u.len * 0.5 + 0.2)];
+    const roof = () => [s.x, s.y + (u.hgt || 1.6) + 0.1, s.z];
+    const belly = () => [s.x, s.y - 0.6, s.z];
+    const flier = this.cls === "drone" || this.cls === "air";
+    const at = (L, up = 0.8) => [L.x, (L.y || 0) + up, L.z];
     this.denyWhy = "";
     switch (id) {
       case "spikes": {
-        const g = grid(s.yaw);
-        M.addDynamic({ type: "spike_strip", x: s.x - fx * (u.len * 0.5 + 3), z: s.z - fz * (u.len * 0.5 + 3), rot: g + Math.PI / 2, spikes: true }, 22);
+        // flung out of the back, unrolling as it goes
+        const g = grid(s.yaw), x = s.x - fx * (u.len * 0.5 + 3), z = s.z - fz * (u.len * 0.5 + 3);
+        M.vfx({ k: "toss", o: "spike_strip", a: rear(0.7), b: [x, 0, z], t: 0.3, h: 0.5, yaw: g + Math.PI / 2, twist: 1.4, snd: ["crash", 0.2, s.x, s.z] });
+        this.later(0.3, () => M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22));
         M.audio.crash(0.2, s.x, s.z); M.say("SPIKES DOWN", "trick"); return true;
       }
       case "spikesAhead": {
         const g = grid(s.yaw), d = 25 + Math.max(0, s.vx * fx + s.vz * fz) * 0.4;
         const x = s.x + fx * d, z = s.z + fz * d;
         if (M.city.walls(x, z, 1.5).length) { this.denyWhy = "BLOCKED"; return false; }
-        M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22);
-        M.fx.spark(x, 0.3, z, 12); M.audio.whoosh(s.x, s.z, 1); return true;
+        // launched off the front: it spins flat through the air and lands across the road
+        const tf = 0.25 + d / 55;
+        M.vfx({ k: "toss", o: "spike_strip", a: nose(1.1), b: [x, 0, z], t: tf, h: 2.5 + d * 0.05, yaw: g + Math.PI / 2, twist: 9, land: "dust", snd: ["whoosh", s.x, s.z, 1] });
+        this.later(tf, () => { M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22); M.audio.crash(0.2, x, z); });
+        M.fx.muzzle(...nose(1.1)); M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "spikesAir": {
         // dropped: it carries the helicopter's speed down to the road
         const g = grid(s.yaw), h = Math.max(1, s.y - M.city.surfaceAt(s.x, s.z, s.y)), tf = Math.sqrt(2 * h / 22);
         const x = s.x + s.vx * tf, z = s.z + s.vz * tf;
         if (!M.city.isRoad(x, z)) { this.denyWhy = "NOT OVER A ROAD"; return false; }
-        this.drops = this.drops || [];
-        this.drops.push({ t: 0, tf, x0: s.x, y0: s.y - 1, z0: s.z, x, z, fn: () => { M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22); M.fx.spark(x, 0.3, z, 10); M.audio.crash(0.25, x, z); } });
+        // let go from under the helicopter: it keeps the helicopter's speed and falls
+        M.vfx({ k: "toss", o: "spike_strip", a: belly(), b: [x, 0, z], t: tf, h: 0, yaw: g + Math.PI / 2, twist: 0.8, snd: ["whoosh", s.x, s.z, 0.6] });
+        this.later(tf, () => { M.addDynamic({ type: "spike_strip", x, z, rot: g + Math.PI / 2, spikes: true }, 22); M.audio.crash(0.25, x, z); });
         M.audio.whoosh(s.x, s.z, 0.6); return true;
       }
       case "pit": {
         const dir = Math.abs(this.steerNow || 0) > 0.2 ? Math.sign(this.steerNow) : (L ? Math.sign((L.x - s.x) * lx + (L.z - s.z) * lz) || 1 : 1);
         s.vx += lx * dir * 11; s.vz += lz * dir * 11; this.fx.ram = 0.6;
+        M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: 1.4 });
         M.audio.whoosh(s.x, s.z, 0.8); return true;
       }
-      case "nitro": this.fx.nitro = 3; M.audio.crackle(0.1); M.fx.spark(s.x - fx * 2.4, 0.5, s.z - fz * 2.4, 14, null, [0.4, 0.8, 1]); return true;
+      case "nitro": { this.fx.nitro = 3; M.audio.crackle(0.1); const r = rear(0.5); M.vfx({ k: "spark", x: r[0], y: r[1], z: r[2], n: 14, c: [0.4, 0.8, 1], snd: ["crackle", 0.1] }); return true; }
       case "jturn": {
         if (!s.onGround) { this.denyWhy = "IN THE AIR"; return false; }
         const dir = Math.abs(this.steerNow || 0) > 0.2 ? Math.sign(this.steerNow) : 1;
         s.yawRate += dir * 9.5; s.drift = 1; this.fx.jturn = 0.4; return true;
       }
       case "ram": this.fx.ram = 2.6; M.say("RAM", "trick"); M.audio.crackle(0.1); return true;
-      case "brace": this.fx.brace = 4; M.say("BRACED", "trick"); M.audio.crash(0.35, s.x, s.z); return true;
-      case "deploy": this.deployed = !this.deployed; M.say(this.deployed ? "DEPLOYED" : "MOBILE", "trick"); M.audio.crash(0.3, s.x, s.z); return true;
+      case "brace": this.fx.brace = 4; M.say("BRACED", "trick"); M.audio.crash(0.35, s.x, s.z); M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: u.len * 0.45, snd: ["crash", 0.35, s.x, s.z] }); return true;
+      case "deploy": this.deployed = !this.deployed; M.say(this.deployed ? "DEPLOYED" : "MOBILE", "trick"); M.audio.crash(0.3, s.x, s.z); M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: u.len * 0.45 }); return true;
       case "hop": {
         if (!s.onGround) { this.denyWhy = "IN THE AIR"; return false; }
+        M.vfx({ k: "dust", x: s.x, y: s.y, z: s.z, r: 1.6, snd: ["whoosh", s.x, s.z, 1] });
         s.onGround = false; s.vy = 10.5; s.y += 0.05; M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "hoverDash": {
         const dir = Math.abs(this.steerNow || 0) > 0.2 ? Math.sign(this.steerNow) : 0;
         if (dir) { s.vx += lx * dir * 16; s.vz += lz * dir * 16; } else { s.vx += fx * 16; s.vz += fz * 16; }
-        M.fx.shockwave(s.x, s.y + 0.4, s.z, false); M.audio.whoosh(s.x, s.z, 1); return true;
+        M.vfx({ k: "shock", x: s.x, y: s.y + 0.4, z: s.z, snd: ["whoosh", s.x, s.z, 1] }); M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "stealth": this.fx.stealth = 8; u.lights = false; M.say("STEALTH", "trick"); return true;
       case "taser": {
         if (!need(A.range)) return false;
         M.effect(L, "zap", { dmg: 5, t: 1.1 });
-        const y0 = this.cls === "drone" || this.cls === "air" ? s.y - 0.4 : s.y + 1;
-        const pts = []; for (let i = 0; i <= 7; i++) { const t = i / 7; pts.push({ x: lerp(s.x, L.x, t) + (Math.random() - 0.5) * 0.6, y: lerp(y0, L.y + 0.8, t) + (Math.random() - 0.5) * 0.4, z: lerp(s.z, L.z, t) + (Math.random() - 0.5) * 0.6 }); }
-        M.fx.rib.add(pts, 0.12, 1.5, 2.5, 5, 1, 0.14); M.audio.zap(); return true;
+        // from the prongs: under a drone, off the front of a bike
+        M.vfx({ k: "zap", a: flier ? belly() : nose(0.8), b: at(L), snd: ["zap"] }); M.audio.zap(); return true;
       }
       case "emp": {
         const hit = M.racersNear(s.x, s.z, A.range);
         for (const r of hit) M.effect(r, "emp", { drain: 40, t: 2.5 });
-        M.fx.shockwave(s.x, s.y + 0.5, s.z, false); M.fx.shockwave(s.x, s.y + 1.5, s.z, false); M.audio.zap();
+        M.vfx({ k: "shock", x: s.x, y: s.y, z: s.z, snd: ["zap"] });
+        for (const r of hit) M.vfx({ k: "zap", a: [s.x, s.y, s.z], b: at(r) });
+        M.audio.zap();
         if (!hit.length) M.say("NO CARS IN RANGE", "trick");
         return true;
       }
       case "tracker": {
         if (!need(A.range)) return false;
-        M.effect(L, "track", { t: 25 }); M.say("TRACKER ON " + L.name, "good"); M.audio.ui("click"); return true;
+        // a dart fired from the roof, aimed where the car will be when it gets there
+        const d = Math.hypot(L.x - s.x, L.z - s.z), tf = 0.12 + d / 90, tgt = [L.x + L.vx * tf, (L.y || 0) + 1.1, L.z + L.vz * tf];
+        M.vfx({ k: "toss", o: "dart", a: roof(), b: tgt, t: tf, h: 0.4 + d * 0.01, land: "spark", snd: ["whoosh", s.x, s.z, 0.5] });
+        this.later(tf, () => { M.effect(L, "track", { t: 25 }); M.say("TRACKER ON " + L.name, "good"); M.audio.ui("click"); });
+        M.audio.whoosh(s.x, s.z, 0.5); return true;
       }
       case "searchlight": {
         this.searchOn = !this.searchOn;
@@ -449,21 +469,36 @@ export class Pilot {
         M.say(this.searchOn ? "SEARCHLIGHT ON" : "SEARCHLIGHT OFF", "trick"); return true;
       }
       case "flashbang": {
-        M.effect(null, "flash", { x: s.x, z: s.z, r: A.range });
-        M.fx.explosion(s.x, s.y + 2, s.z, 0.5); M.audio.explode(s.x, s.z, 0.5); return true;
+        // a canister lobbed up off the roof; it goes off over the truck
+        const tf = 0.45, b = [s.x + s.vx * tf, s.y + (u.hgt || 2) + 4, s.z + s.vz * tf];
+        M.vfx({ k: "toss", o: "canister", a: roof(), b, t: tf, h: 1.2, land: "none", spin: 2 });
+        this.later(tf, () => {
+          M.effect(null, "flash", { x: b[0], z: b[2], r: A.range });
+          M.vfx({ k: "boom", x: b[0], y: b[1], z: b[2], s: 0.5, snd: ["explode", b[0], b[2], 0.5] }); M.audio.explode(b[0], b[2], 0.5);
+        });
+        return true;
       }
       case "harpoon": {
         if (!need(A.range)) return false;
         const along = (L.x - s.x) * fx + (L.z - s.z) * fz;
         if (along < 0) { this.denyWhy = "TARGET BEHIND"; return false; }
-        M.effect(L, "harpoon", { t: 2.6, from: M.nid });
-        this.fx.harpoonLine = 2.6; this.hooked = L.nid; M.audio.whoosh(s.x, s.z, 1); return true;
+        // the bolt flies, then the cable holds (drawn on every screen)
+        M.vfx({ k: "tether", from: M.nid, to: L.nid, t: 2.6, ay: (u.hgt || 1.6) * 0.75, snd: ["whoosh", s.x, s.z, 1] });
+        this.later(0.22, () => M.effect(L, "harpoon", { t: 2.4, from: M.nid }));
+        M.audio.whoosh(s.x, s.z, 1); return true;
       }
       case "barriers": {
         const g = grid(s.yaw), bx = Math.sin(g), bz = Math.cos(g), cx = Math.cos(g), cz = -Math.sin(g);
         const back = u.len * 0.5 + 4;
-        for (const o of [-3.2, 0, 3.2]) M.addDynamic({ type: "jersey", x: s.x - bx * back + cx * o, z: s.z - bz * back + cz * o, rot: g + Math.PI / 2 }, 20);
-        M.audio.crash(0.5, s.x, s.z); return true;
+        // pushed out of the back doors one after another
+        [0, -3.2, 3.2].forEach((o, i) => {
+          const x = s.x - bx * back + cx * o, z = s.z - bz * back + cz * o, d = i * 0.16;
+          this.later(d, () => {
+            M.vfx({ k: "toss", o: "jersey", a: rear(0.6), b: [x, 0, z], t: 0.38, h: 0.6, yaw: g + Math.PI / 2, twist: 0.6, land: "dust", snd: ["crash", 0.35, x, z] });
+            this.later(0.38, () => { M.addDynamic({ type: "jersey", x, z, rot: g + Math.PI / 2 }, 20); M.audio.crash(0.35, x, z); });
+          });
+        });
+        return true;
       }
       case "roadblock": {
         const city = M.city, g = grid(s.yaw), bx = Math.sin(g), bz = Math.cos(g);
@@ -473,9 +508,16 @@ export class Pilot {
         if (Math.abs(bz) > 0.5) x = city.roadLine(x); else z = city.roadLine(z);
         if (!city.isRoad(x, z)) { this.denyWhy = "NOT ON A ROAD"; return false; }
         const cx = Math.cos(g), cz = -Math.sin(g);
-        for (let k = -3; k <= 3; k++) M.addDynamic({ type: Math.abs(k) === 3 ? "jersey" : "barrier", x: x + cx * k * 2.6, z: z + cz * k * 2.6, rot: g + Math.PI / 2 }, 30);
-        for (const sd of [-1, 1]) M.addDynamic({ type: "spike_strip", x: x - bx * 3 + cx * sd * 4, z: z - bz * 3 + cz * sd * 4, rot: g + Math.PI / 2, spikes: true }, 30);
-        M.say("ROADBLOCK DOWN", "good"); M.audio.crash(0.7, x, z); return true;
+        // the pieces come off the back of the truck and fan out across the street
+        const parts = [];
+        for (const k of [0, -1, 1, -2, 2, -3, 3]) parts.push({ type: Math.abs(k) === 3 ? "jersey" : "barrier", x: x + cx * k * 2.6, z: z + cz * k * 2.6, rot: g + Math.PI / 2 });
+        for (const sd of [-1, 1]) parts.push({ type: "spike_strip", x: x - bx * 3 + cx * sd * 4, z: z - bz * 3 + cz * sd * 4, rot: g + Math.PI / 2, spikes: true });
+        parts.forEach((p, i) => this.later(i * 0.09, () => {
+          const t = 0.42 + Math.hypot(p.x - s.x, p.z - s.z) * 0.012;
+          M.vfx({ k: "toss", o: p.type, a: rear(0.9), b: [p.x, 0, p.z], t, h: 1.4, yaw: p.rot, twist: 0.8, land: "dust", snd: i % 3 ? null : ["crash", 0.4, p.x, p.z] });
+          this.later(t, () => { M.addDynamic(p, 30); if (i % 3 === 0) M.audio.crash(0.4, p.x, p.z); });
+        }));
+        M.say("ROADBLOCK DOWN", "good"); return true;
       }
       case "mg": case "chaingun": {
         if (!need(A.range)) return false;
@@ -540,17 +582,18 @@ export class Pilot {
         const sp = Math.hypot(L.vx, L.vz) || 1, hx = L.vx / sp, hz = L.vz / sp;
         const tx = L.x + L.vx * 1.4 - hx * 14, tz = L.z + L.vz * 1.4 - hz * 14;
         if (M.city.walls(tx, tz, 2.5).length) { this.denyWhy = "NO ROOM THERE"; return false; }
-        const path = []; for (let k = 0; k <= 8; k++) path.push({ x: lerp(s.x, tx, k / 8), y: s.y, z: lerp(s.z, tz, k / 8), yaw: s.yaw });
-        M.fx.mirage(path, true); M.fx.shockwave(s.x, s.y, s.z, true);
+        const path = []; for (let k = 0; k <= 8; k++) path.push([lerp(s.x, tx, k / 8), s.y, lerp(s.z, tz, k / 8), s.yaw]);
+        M.vfx({ k: "mirage", path, snd: ["timeStop", true, 0.3, true] }); M.vfx({ k: "shock", x: s.x, y: s.y, z: s.z, pink: true });
         s.x = tx; s.z = tz; s.yaw = Math.atan2(hx, hz); s.vx = hx * sp * 0.9; s.vz = hz * sp * 0.9; s.yawRate = 0;
-        M.fx.shockwave(tx, s.y, tz, true); M.audio.timeStop(true, 0.3, true); M.flash(0.25, [1, 0.4, 1]);
+        M.vfx({ k: "shock", x: tx, y: s.y, z: tz, pink: true }); M.audio.timeStop(true, 0.3, true); M.flash(0.25, [1, 0.4, 1]);
         M.teleported();
         return true;
       }
       case "snare": {
         if (!need(A.range)) return false;
         M.effect(L, "snare", { t: 2.8 });
-        M.fx.shockwave(L.x, L.y + 0.5, L.z, true); M.audio.timeStop(true, 0.3, true); return true;
+        M.vfx({ k: "zap", a: roof(), b: at(L), pink: true });
+        M.vfx({ k: "shock", x: L.x, y: (L.y || 0) + 0.5, z: L.z, pink: true, snd: ["timeStop", true, 0.3, true] }); M.audio.timeStop(true, 0.3, true); return true;
       }
     }
     return false;
@@ -582,26 +625,9 @@ export class Pilot {
     u.spot = { x: damp(u.spot ? u.spot.x : tx, tx, 4, dt), z: damp(u.spot ? u.spot.z : tz, tz, 4, dt) };
     if (L && Math.hypot(u.spot.x - L.x, u.spot.z - L.z) < 6) { this.spotT = (this.spotT || 0) + dt; if (this.spotT > 1) { this.spotT = 0; this.M.effect(L, "track", { t: 2.5, quiet: true }); } }
   }
-  /* Things falling out of an aircraft on their way to the road. */
-  dropStep(dt) {
-    const fx = this.M.fx;
-    this.drops = this.drops.filter(d => {
-      d.t += dt;
-      const k = Math.min(1, d.t / d.tf);
-      const x = lerp(d.x0, d.x, k), z = lerp(d.z0, d.z, k), y = lerp(d.y0, 0.3, k * k);
-      fx.glow.add({ x, y, z, vx: 0, vy: 0, vz: 0, life: 0.03, s0: 0.7, s1: 0.6, r: 1.2, g: 1.2, b: 1.3, a: 0.6, shape: 0 });
-      if (k < 1) return true;
-      d.fn(); return false;
-    });
-  }
-  drawHarpoon() {
-    const L = this.M.racerByNid(this.hooked), s = this.s;
-    if (!L) return;
-    this.M.fx.rib.add([{ x: s.x, y: s.y + 1.2, z: s.z }, { x: L.x, y: L.y + 0.8, z: L.z }], 0.05, 1.6, 1.6, 1.7, 0.9, 0.02);
-  }
+  later(t, fn) { this.timers.push({ t, fn }); }
   endFx(k) {
     if (k === "stealth" && this.u) this.u.lights = true;
-    if (k === "harpoonLine") this.hooked = null;
   }
 
   /* Mirror the state onto the visible unit (and the network record). */

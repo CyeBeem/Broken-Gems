@@ -19,6 +19,7 @@ import { MPUI } from "./mpui.js";
 import { playerCar } from "./assets.js";
 import { playerMaterials } from "./materials.js";
 import { PlayerView, newCarState } from "./player.js";
+import { Vfx } from "./vfx.js";
 import { CITY, SCORE, UNITS, AIR_ROLES, MAX_STARS, starHeat } from "./config.js";
 import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
@@ -56,6 +57,8 @@ export class MP {
     this.ctxs = new Map();
     this.bots = [];
     this.tags = new Map();
+    // what police abilities look like, on every screen
+    this.vfxs = new Vfx(K.fx, K.scene, K.city, K.audio, n => this.posOf(n));
     this.mats = {};
     this.eff = {};
     this.dyn = [];
@@ -465,6 +468,7 @@ export class MP {
     Object.assign(P_, { spawnT: 1.5, rbT: 30, jetT: 25, stationT: 6, gunshipT: 10, bonusT: 0, atkT: 0, atkSaid: false, hist: [], histT: 0 });
     Object.assign(G, { stars: 1, heat: starHeat(1), mult: 1 + SCORE.starMul, wantRoadblock: false, bustImmune: 0, camping: false, predictable: false,
       camHook: null, camOpts: null, engineOff: false, camTarget: null, contacts: null });
+    this.vfxs.clear();
     this.eff = {}; this.dyn = []; this.out = []; this.relay = []; this.lastClock = undefined;
     this.cars.clear(); this.puppets.clear(); this.recs.clear(); this.bumps.clear(); this.ctxs.clear();
     if (this.self) { this.dropView(this.self); this.self = null; }
@@ -508,6 +512,7 @@ export class MP {
     for (const B of this.bots) this.dropView(B);
     if (this.self) { this.dropView(this.self); this.self = null; }
     this.cars.clear(); this.bots = []; this.puppets.clear(); this.ctxs.clear(); this.recs.clear();
+    this.vfxs.clear();
     K.city.resetDamage();
     Object.assign(G, { camHook: null, camOpts: null, engineOff: false, camTarget: null, stop: null, bust: 0, contacts: null, focus: null });
     K.view.group.visible = true; this.setPaint(null);
@@ -604,6 +609,16 @@ export class MP {
     const city = this.K.city, ci = Math.floor(x / P), cj = Math.floor(z / P);
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) city.chunk(ci + a, cj + b);
   }
+  /* Where a unit or car is right now, by network id (for harpoon cables). */
+  posOf(n) {
+    const g = this.game; if (!g || !n) return null;
+    const u = this.G.police.byNid(n);
+    if (u && !u.wreck) return { x: u.x, y: u.y || 0, z: u.z };
+    const E = g.byNid.get(n), s = E && E.team === "racer" ? this.racerState(E) : null;
+    return s ? { x: s.x, y: s.y || 0, z: s.z } : null;
+  }
+  /* Show an ability's effect here and on everyone else's screen. */
+  vfx(d) { this.vfxs.play(d, false); this.emit("vfx", d); }
   racerState(E) {
     if (E.id === this.myId) return this.ownCar;
     if (E.bot) { const B = this.bots.find(b => b.E === E); if (B) return B.bot.car; }
@@ -858,6 +873,7 @@ export class MP {
         if (E && d.kind !== "reset") this.feed(`<b>${esc(E.name)}</b> wrecked${B ? " by <b>" + esc(B.name) + "</b>" : ""}`);
         if (B && E) this.ev("td", { by: d.by, type: d.type || "cruiser" });
       } break;
+      case "vfx": this.vfxs.play(d, true); break;
       case "tw": {
         const pink = !!d.pink;
         K.fx.shockwave(d.a[0], d.a[1], d.a[2], pink); K.fx.shockwave(d.b[0], d.b[1], d.b[2], pink);
@@ -986,7 +1002,6 @@ export class MP {
         const dx = u.x - c.x, dz = u.z - c.z, d = Math.hypot(dx, dz) || 1;
         if (d > 7) { c.vx += dx / d * 16 * dt; c.vz += dz / d * 16 * dt; }
         if (d > 45) E.harpoon = null;
-        this.K.fx.rib.add([{ x: u.x, y: (u.y || 0) + 1.2, z: u.z }, { x: c.x, y: c.y + 0.8, z: c.z }], 0.05, 1.6, 1.6, 1.7, 0.9, 0.02);
       }
     }
   }
@@ -1093,6 +1108,7 @@ export class MP {
       obstacles: out => mp.obstacles(out),
       ensureCity: (x, z) => mp.ensureCity(x, z),
       emit: (k, d) => mp.emit(k, d),
+      vfx: d => mp.vfx(d),
       addDynamic: (d, life) => mp.addDyn(d, life),
       say: (t, k) => G.hud.callout(t, k),
       lockable: (range, air) => mp.lockable(range, air),
@@ -1231,11 +1247,18 @@ export class MP {
     this.previewAng = this.previewAng || 0;
     const G = this.G, K = this.K;
     G.camHook = (cam, dt) => {
-      const v = this.preview; if (!v) return false;
+      const v = this.preview; if (!v) { cam.clearViewOffset(); return false; }
       this.previewAng += dt * 0.32;
-      const r = Math.max(7, v.len * 1.35), h = Math.max(2, v.hgt * 0.9);
+      // frame the vehicle in the space the menu panels leave free: between
+      // the list and the card, or above the card if that is roomier
+      const W = innerWidth, H = innerHeight, side = document.querySelector("#vehScreen .veh-side"), info = document.querySelector("#vehScreen .veh-info");
+      const a = side ? side.getBoundingClientRect() : { right: 0 }, b = info ? info.getBoundingClientRect() : { left: W, top: H };
+      const gaps = [{ x0: a.right, x1: b.left, y0: 0, y1: H }, { x0: a.right, x1: W, y0: 0, y1: b.top }];
+      const fit = g => Math.min(g.x1 - g.x0, g.y1 - g.y0), g = fit(gaps[0]) >= fit(gaps[1]) ? gaps[0] : gaps[1];
+      const room = Math.max(160, fit(g) * 0.92);
+      const r = clamp(1.3 * Math.max(v.len, v.hgt * 1.6) * H / room, 7, 60), h = Math.max(2, v.hgt * 0.9) * r / Math.max(7, v.len * 1.35);
       cam.position.set(v.x + Math.sin(this.previewAng) * r, (v.y || 0) + h + 1, v.z + Math.cos(this.previewAng) * r);
-      cam.fov = 42; cam.updateProjectionMatrix();
+      cam.fov = 42; cam.setViewOffset(W, H, W / 2 - (g.x0 + g.x1) / 2, H / 2 - (g.y0 + g.y1) / 2, W, H);
       v3.set(v.x, (v.y || 0) + v.hgt * 0.45, v.z); cam.lookAt(v3);
       return true;
     };
@@ -1243,7 +1266,7 @@ export class MP {
     K.city.update(at.x, at.z);
   }
   destroyPreview() {
-    if (this.preview) { this.G.police.despawn(this.preview); this.preview = null; }
+    if (this.preview) { this.G.police.despawn(this.preview); this.preview = null; this.K.cam.cam.clearViewOffset(); }
     if (this.copState !== "drive") this.G.camHook = null;
   }
   deploy(type) {
@@ -1559,12 +1582,34 @@ export class MP {
     // streets: the grid, in world metres
     ctx.save();
     ctx.setTransform(-ch * k, -sh * k, sh * k, -ch * k, H, H);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.13)"; ctx.lineWidth = CITY.ROAD * 2;
-    const ext = R * 1.5;
+    const ext = R * 1.45;
+    // the blocks: pavement first, so the roads read as the gaps between them
+    ctx.fillStyle = "rgba(255, 255, 255, 0.07)";
+    for (let x = Math.floor((c.x - ext) / P) * P; x <= c.x + ext; x += P)
+      for (let z = Math.floor((c.z - ext) / P) * P; z <= c.z + ext; z += P) ctx.fillRect(x + CITY.ROAD - c.x, z + CITY.ROAD - c.z, P - 2 * CITY.ROAD, P - 2 * CITY.ROAD);
+    // roads, with a centre line
+    ctx.strokeStyle = "rgba(150, 160, 190, 0.32)"; ctx.lineWidth = CITY.ROAD * 2;
     ctx.beginPath();
     for (let x = Math.ceil((c.x - ext) / P) * P; x <= c.x + ext; x += P) { ctx.moveTo(x - c.x, -ext); ctx.lineTo(x - c.x, ext); }
     for (let z = Math.ceil((c.z - ext) / P) * P; z <= c.z + ext; z += P) { ctx.moveTo(-ext, z - c.z); ctx.lineTo(ext, z - c.z); }
     ctx.stroke();
+    ctx.strokeStyle = "rgba(255, 200, 80, 0.35)"; ctx.lineWidth = Math.max(0.6, 1.2 / k);
+    ctx.stroke();
+    // buildings: footprints, brighter the taller they stand
+    const city = this.K.city, bs = [];
+    for (let i = Math.floor((c.x - ext) / P); i <= Math.floor((c.x + ext) / P); i++)
+      for (let j = Math.floor((c.z - ext) / P); j <= Math.floor((c.z + ext) / P); j++) {
+        const ch_ = city.chunk(i, j);
+        if (ch_) for (const b of ch_.buildings) if (!b.dead) bs.push(b);
+      }
+    bs.sort((a, b) => a.h - b.h);
+    for (const b of bs) {
+      const t = Math.min(1, b.h / 70);
+      ctx.fillStyle = `rgb(${Math.round(38 + t * 52)}, ${Math.round(40 + t * 50)}, ${Math.round(58 + t * 62)})`;
+      ctx.fillRect(b.x0 - c.x, b.z0 - c.z, b.x1 - b.x0, b.z1 - b.z0);
+    }
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.55)"; ctx.lineWidth = Math.max(0.5, 1 / k);
+    for (const b of bs) ctx.strokeRect(b.x0 - c.x, b.z0 - c.z, b.x1 - b.x0, b.z1 - b.z0);
     ctx.restore();
     // cops: AI units small, players bigger
     const players = new Set(this.puppets.values());
@@ -1736,6 +1781,7 @@ export class MP {
     // flashbang
     if (this.flashT > 0) { this.flashT -= dt; $("mpFlash").style.opacity = clamp(this.flashT / 1.6, 0, 1).toFixed(3); }
     else if (this.flashT !== undefined) { this.flashT = undefined; $("mpFlash").style.opacity = 0; }
+    this.vfxs.update(dt);
     this.drawTags();
     this.drawMap();
     this.topBar();

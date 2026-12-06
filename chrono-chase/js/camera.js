@@ -21,6 +21,15 @@ export class ChaseCam {
   shake(n) { this.shakeAmt = Math.min(1.6, this.shakeAmt + n); }
   snap(s) { this.yaw = s.yaw; this.off.set(-Math.sin(s.yaw) * 7, 2.3, -Math.cos(s.yaw) * 7); this.cy = s.y; this.pos.set(s.x - Math.sin(s.yaw) * 8, s.y + 3, s.z - Math.cos(s.yaw) * 8); }
 
+  /* How far along the line from the car to the camera is clear of buildings (1 = all of it). */
+  clearTo(city, x0, y0, z0, x1, y1, z1) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, n = Math.max(2, Math.ceil(Math.hypot(dx, dy, dz) / 0.7));
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, y = y0 + dy * t;
+      if (city.walls(x0 + dx * t, z0 + dz * t, 0.45, _walls).some(b => y < b.h + 0.4 && y > (b.base || 0) - 0.5)) return Math.max(0, (i - 1.5) / n);
+    }
+    return 1;
+  }
   update(s, dt, ctx) {
     this.t += dt;
     const speed = Math.hypot(s.vx, s.vz);
@@ -57,6 +66,19 @@ export class ChaseCam {
       const nh = len * Math.cos(a);
       ox *= nh / hd; oz *= nh / hd; oy = len * Math.sin(a);
     }
+    // aircraft up among the towers: rather than diving in close (inside the
+    // cabin), the camera climbs until it sees over whatever is behind
+    if (ctx.city && ctx.air) {
+      const raise = r => { const hd = Math.hypot(ox, oz) || 1e-3, len = Math.hypot(hd, oy), a = Math.min(1.45, Math.atan2(oy, hd) + r); return [ox * len * Math.cos(a) / hd, len * Math.sin(a), oz * len * Math.cos(a) / hd]; };
+      let need = 0;
+      for (const r of [0, 0.3, 0.6, 0.9, 1.2, 1.5]) {
+        const [a, b, c] = raise(r);
+        need = r;
+        if (this.clearTo(ctx.city, s.x, s.y + 1.2, s.z, s.x + a, this.cy + b, s.z + c) >= 1) break;
+      }
+      this.rise = damp(this.rise || 0, need, need > (this.rise || 0) ? 7 : 1.5, dt);
+      if (this.rise > 0.01) [ox, oy, oz] = raise(this.rise);
+    }
     const want = new THREE.Vector3(s.x + ox, this.cy + oy, s.z + oz);
     // a touch of lag under hard acceleration sells the speed
     const acc = (speed - (this.lastSpeed ?? speed)) / Math.max(dt, 1e-3);
@@ -70,12 +92,7 @@ export class ChaseCam {
     if (ctx.city) {
       const fx0 = s.x, fy0 = s.y + 1.2, fz0 = s.z;
       const dx = want.x - fx0, dy = want.y - fy0, dz = want.z - fz0, L = Math.hypot(dx, dy, dz);
-      const n = Math.max(2, Math.ceil(L / 0.7));
-      let clear = 1;
-      for (let i = 1; i <= n; i++) {
-        const t = i / n, y = fy0 + dy * t;
-        if (ctx.city.walls(fx0 + dx * t, fz0 + dz * t, 0.45, _walls).some(b => y < b.h + 0.4 && y > (b.base || 0) - 0.5)) { clear = Math.max(0, (i - 1.5) / n); break; }
-      }
+      const clear = this.clearTo(ctx.city, fx0, fy0, fz0, want.x, want.y, want.z);
       this.occ = Math.min(clear, damp(this.occ ?? 1, 1, 2.2, dt));
       if (this.occ < 1) {
         const k = Math.max(this.occ, Math.min(1, 1.6 / (L || 1)));
