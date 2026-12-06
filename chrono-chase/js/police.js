@@ -49,10 +49,33 @@ const AIR_INTERCEPT_SHARE = 0.25;  // of the jumps that would draw an air interc
    off their nose, and burn out after a few seconds. */
 const MSL = { mul: 1.3, min: 30, acc: 14, drag: 40, turn: 1.5, gimbal: 1.05, fuel: 5.5, fuse: 2.4, radius: 5 };
 const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
-/* AI units with a seeker on board (the ones a player could lock on with), and
-   how far it reaches (pilot.js ABIL): they keep eyes on the car and pass the
-   lock on to the force -- without locking on themselves. */
-const SPOT = { attackheli: 150, mlrs: 270, howitzer: 280, jet: 320 };
+/* Spotters: anything that could report a car's position for real -- every
+   aircraft (eyes in the sky), artillery fire control, military vehicles on a
+   battle network, the interceptor's tracker, the experimental machines -- and
+   how far it can keep eyes on one. They pass the car's position to the force
+   (deployed artillery anywhere can fire off it) without locking on themselves. */
+/* Which way a barrel points from its hinge. Most run forward from it; the
+   rocket artillery's launcher box runs back from its hinge, so raising it
+   means lifting that end (and turning the turret round to aim it) -- tilt it
+   the other way and the box swings down through the truck. */
+export function barrelBack(b) {
+  if (b.userData.back == null) {
+    let lo = 0, hi = 0;
+    b.traverse(o => { if (o.geometry) { if (!o.geometry.boundingBox) o.geometry.computeBoundingBox(); const bb = o.geometry.boundingBox; lo = Math.min(lo, bb.min.z); hi = Math.max(hi, bb.max.z); } });
+    b.userData.back = -lo > hi;
+  }
+  return b.userData.back;
+}
+/* Raise a barrel by `elev` radians: its far end always goes up. */
+export function raiseBarrel(b, elev, dt) {
+  const want = barrelBack(b) ? elev : -elev;
+  b.rotation.x = dt ? damp(b.rotation.x, want, 3, dt) : want;
+}
+export const SPOT = {
+  heli: 260, heavyheli: 220, attackheli: 220, drone: 160, jet: 400, gunship: 450,
+  mlrs: 270, howitzer: 280, humvee: 150, mrap: 150, apc: 150, ifv: 160, tank: 160,
+  interceptor: 120, hovercruiser: 160, hovertank: 160, chrono: 200
+};
 const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
 /* A gunship banks into its circle (the guns on the inside look down at the middle). */
@@ -398,7 +421,7 @@ export class Police {
     const m = b.children.find(c => c.isMesh) || b;
     let tip = b.userData.tip;
     if (!tip) {
-      if (m.geometry) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); const bb = m.geometry.boundingBox; tip = new THREE.Vector3((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, bb.max.z); }
+      if (m.geometry) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); const bb = m.geometry.boundingBox; tip = new THREE.Vector3((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, u.h.barrel && barrelBack(u.h.barrel) ? bb.min.z : bb.max.z); }
       else tip = new THREE.Vector3(0, 0, 1);
       b.userData.tip = tip;
     }
@@ -502,7 +525,7 @@ export class Police {
     if (aim) { dx = aim.x - o.x; dy = (aim.y || 0) + 0.7 - o.y; dz = aim.z - o.z; }
     const n = Math.hypot(dx, dy, dz) || 1;
     const d = { id: (Math.random() * 1e9) | 0, x: o.x, y: o.y, z: o.z, dx: dx / n, dy: dy / n, dz: dz / n,
-      v: Math.max(MSL.min, Math.hypot(u.vx || 0, u.vz || 0)), tgt: tgt || 0, dmg, u: u.nid || 0 };
+      v: Math.max(tgt ? MSL.min : 75, Math.hypot(u.vx || 0, u.vz || 0)), tgt: tgt || 0, dmg, u: u.nid || 0 };
     this.addMissile(d);
     if (this.net) this.net("m", d);
   }
@@ -1134,7 +1157,7 @@ export class Police {
   artillery(u, dt, p) {
     u.fireT -= dt;
     if (u.fireT > 0 || u.dist > 260) return;
-    if (u.h.barrel) u.h.barrel.rotation.x = -0.6;
+    if (u.h.barrel) raiseBarrel(u.h.barrel, 0.6);
     if (u.type === "mlrs") {
       // a salvo walked along where the player is heading
       for (let k = 0; k < 6; k++) {

@@ -1748,7 +1748,9 @@ export class MP {
   lookOpts(dt, speed) {
     const L = this.look;
     L.idle += dt;
-    if (L.idle > 1.4 && speed > 8) { const k = 1 - Math.exp(-2.2 * dt); L.yaw = wrapAngle(L.yaw) * (1 - k); L.pitch *= 1 - k; }
+    // easing back behind: unwind the way it was turned (only whole extra
+    // turns are dropped), never round the other side
+    if (L.idle > 1.4 && speed > 8) { const k = 1 - Math.exp(-2.2 * dt); L.yaw = (L.yaw % (Math.PI * 2)) * (1 - k); L.pitch *= 1 - k; }
     return { lookYaw: L.yaw, lookPitch: L.pitch };
   }
   toggleMenu() {
@@ -1864,15 +1866,21 @@ export class MP {
     if (!T) { if (el.className) el.className = ""; return; }
     const cam = this.K.cam.cam;
     v3.set(T.x, (T.y || 0) + 0.8, T.z).project(cam);
-    if (v3.z > 1) { el.className = ""; return; }
-    const W = innerWidth, H = innerHeight, sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
+    // off screen (a lock through a spotter is usually somewhere you can't
+    // see): held at the edge, on the side the car is
+    const W = innerWidth, H = innerHeight, back = v3.z > 1;
+    let nx = back ? -v3.x : v3.x, ny = back ? -v3.y : v3.y;
+    const out = back || Math.abs(nx) > 0.92 || Math.abs(ny) > 0.86;
+    if (out) { const m = Math.max(Math.abs(nx) / 0.92, Math.abs(ny) / 0.86, 1e-3); nx /= m; ny /= m; }
+    const sx = (nx * 0.5 + 0.5) * W, sy = (-ny * 0.5 + 0.5) * H;
     const d = Math.hypot(T.x - cam.position.x, T.y - cam.position.y, T.z - cam.position.z);
     const k = clamp(S.t / S.need, 0, 1), locked = k >= 1 && !S.lost;
-    const sz = clamp(2200 / Math.max(1, d), 44, 140) * (locked ? 1 : 1.9 - 0.9 * k);
-    el.className = "on " + (locked ? "locked" : "seek") + (S.lost ? " lost" : "");
+    const sz = out ? 44 : clamp(2200 / Math.max(1, d), 44, 140) * (locked ? 1 : 1.9 - 0.9 * k);
+    el.className = "on " + (locked ? "locked" : "seek") + (S.lost ? " lost" : "") + (out ? " edge" : "");
     el.style.width = el.style.height = sz.toFixed(0) + "px";
     el.style.transform = `translate(${sx.toFixed(0)}px, ${sy.toFixed(0)}px) translate(-50%, -50%)`;
-    const lab = locked ? "LOCKED" : "LOCKING";
+    // who, how far, and whose eyes it's through
+    const lab = `${locked ? "LOCKED" : "LOCKING"} · ${T.name} · ${Math.round(Math.hypot(T.x - this.pilot.s.x, T.z - this.pilot.s.z))} M${S.borrowed ? " · VIA SPOTTER" : ""}`;
     if (el.lastChild.textContent !== lab) el.lastChild.textContent = lab;
   }
   drawTags() {

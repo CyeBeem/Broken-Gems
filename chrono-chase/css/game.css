@@ -468,6 +468,7 @@ body.gunship #reticle { display: block; }
 #lockBox span { position: absolute; left: 50%; top: 100%; transform: translate(-50%, 6px); font: 700 11px var(--ui); letter-spacing: .2em; color: #ffd34a; white-space: nowrap; }
 #lockBox.seek { animation: lockBlink .22s steps(2, jump-none) infinite; }
 #lockBox.lost { opacity: .35; animation: none; }
+#lockBox.edge span { top: auto; bottom: 100%; transform: translate(-50%, -6px); }
 #lockBox.locked i { border-color: var(--red); filter: drop-shadow(0 0 6px rgba(255, 42, 68, .8)); }
 #lockBox.locked span { color: var(--red); }
 #lockBox.locked::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; transform: translate(-50%, -50%) rotate(45deg); border: 2px solid var(--red); }

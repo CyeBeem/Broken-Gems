@@ -16,7 +16,7 @@
 import { UNITS, CAR } from "./config.js";
 import { newCarState, stepCar } from "./player.js";
 import { clamp, damp, lerp, wrapAngle, smooth } from "./util.js";
-import { GUNSHIP_BANK } from "./police.js";
+import { GUNSHIP_BANK, SPOT, barrelBack, raiseBarrel } from "./police.js";
 
 export const GROUPS = [
   ["PATROL", ["cruiser", "hatchback", "suv", "moto", "interceptor", "unmarked", "highway", "van", "pickup"]],
@@ -88,7 +88,7 @@ export const ABIL = {
   chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot, then it keeps firing there until you press again" },
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 700, los: true, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 700, los: true, desc: "One heavy shell, telegraphed" },
-  rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
+  rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Locked on: two homing missiles. No lock: they fire straight ahead" },
   salvo:       { name: "SALVO", cd: 9, range: 270, desc: "Six rockets walked along their path" },
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
   deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace: reload twice as fast, shells home in while the car holds its line, and fire from anywhere at a car another cop is locked on to (toggle)" },
@@ -196,6 +196,7 @@ export class Pilot {
     this.sinceBoost += dt;
     if (this.sinceBoost > 1.5) this.energy = Math.min(100, this.energy + 14 * dt);
     this.lock = this.findLock();
+    this.spotStep(dt);
     if (this.lockNeed) { this.seekStep(dt); const S = this.seek; this.lockSend(S ? (S.t >= S.need ? 2 : 1) : 0, S ? S.nid : 0); }
     // abilities
     if (this.gunOn) this.gunStep(dt);
@@ -216,6 +217,33 @@ export class Pilot {
     g.acc += dt * (chain ? 11 : 8);
     for (; g.acc >= 1; g.acc--) P.bullet(u, g.x + (Math.random() - 0.5) * 1.8, g.y, g.z + (Math.random() - 0.5) * 1.8, chain ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
     if ((g.snd -= dt) <= 0) { g.snd = 0.45; this.M.audio.gunBurst && this.M.audio.gunBurst(u.x, u.z, chain ? 5 : 4); }
+  }
+  /* A point d metres down the way the camera looks, on the ground (side: off to the right). */
+  ahead(d, side) {
+    const s = this.s, yaw = this.M.camYaw ? this.M.camYaw() : s.yaw, fx = Math.sin(yaw), fz = Math.cos(yaw);
+    return { x: s.x + fx * d + fz * side, y: 0, z: s.z + fz * d - fx * side };
+  }
+  /* A spotter (police.js SPOT): a car held in sight a second, within reach,
+     is reported to the force -- what deployed artillery can fire off. */
+  spotStep(dt) {
+    const r = SPOT[this.type], M = this.M, s = this.s;
+    if (!r || !M.racersNear) return;
+    const S = this.spot || (this.spot = { t: 0, ck: 0, nid: 0, seen: 0, on: 0, at: 0 });
+    if ((S.ck -= dt) <= 0) {
+      S.ck = 0.25; S.seen = 0;
+      const air = this.cls !== "car" && this.cls !== "moto" && this.cls !== "hover";
+      let bd = 1e9;
+      for (const L of M.racersNear(s.x, s.z, r)) {
+        const d = Math.hypot(L.x - s.x, L.z - s.z);
+        if (d < bd && sight(M.city, s.x, s.y + (air ? -0.5 : (this.u.hgt || 2)), s.z, L.x, (L.y || 0) + 0.8, L.z)) { bd = d; S.seen = L.nid; }
+      }
+    }
+    if (S.seen !== S.nid) { if (S.on) M.emit("sp", { to: S.nid, by: M.nid, s: 0 }); S.nid = S.seen; S.t = 0; S.on = 0; }
+    S.t = S.nid ? S.t + dt : 0;
+    const on = S.t >= 1 ? 1 : 0, now = M.now();
+    if (on === S.on && (!on || now - S.at < 0.7)) return;
+    S.on = on; S.at = now;
+    if (S.nid) M.emit("sp", { to: S.nid, by: M.nid, s: on ? 2 : 0 });
   }
   /* Deployed artillery: its shells home in a little, while the car holds its heading. */
   shellSeek(L, ox, oz) {
@@ -642,6 +670,12 @@ export class Pilot {
         return true;
       }
       case "rockets": {
+        // no lock: two unguided, straight down the way you're looking
+        if (!L) {
+          P.missile(u, 0, 18, this.ahead(130, 0));
+          this.later(0.25, () => { if (!this.dead && this.u) P.missile(this.u, 0, 18, this.ahead(130, 0)); });
+          return true;
+        }
         if (!need(A.range)) return false;
         // two homing missiles, one off each pod, a beat apart
         const nid = L.nid;
@@ -650,6 +684,11 @@ export class Pilot {
         return true;
       }
       case "salvo": {
+        if (!L) {
+          // no lock: walked along the ground ahead of where you're looking
+          for (let k = 0; k < 6; k++) { const p = this.ahead(150 + k * 9, (Math.random() - 0.5) * 8); P.shell(p.x, p.z, 2.2 + k * 0.35, 5.5, 22, u, null, null); }
+          M.audio.cannon(s.x, s.z, true); return true;
+        }
         if (!need(A.range)) return false;
         for (let k = 0; k < 6; k++) {
           const t = 2.2 + k * 0.35, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
@@ -658,6 +697,7 @@ export class Pilot {
         M.audio.cannon(s.x, s.z, true); return true;
       }
       case "heavyShell": {
+        if (!L) { const p = this.ahead(220, 0); P.shell(p.x, p.z, 2.6, 8, 38, u, null, null); M.audio.cannon(s.x, s.z, true); return true; }
         if (!need(A.range)) return false;
         const t = 2.6; P.shell(L.x + L.vx * t, L.z + L.vz * t, t, 8, 38, u, null, this.shellSeek(L, 0, 0));
         M.audio.cannon(s.x, s.z, true); return true;
@@ -811,11 +851,14 @@ export class Pilot {
     u.hp = this.hp;
     if (u.h.turret) {
       // track the locked car; with nothing locked, swing back to straight ahead
-      const G = this.gunOn, want = G ? Math.atan2(G.x - s.x, G.z - s.z) : this.lock ? Math.atan2(this.lock.x - s.x, this.lock.z - s.z) : s.yaw;
+      // (a launcher that runs back from its hinge turns round to aim -- only
+      // once it's deployed and raised, or it'd swing through the cab)
+      const back = u.h.barrel && barrelBack(u.h.barrel), flip = back ? Math.PI : 0, idle = back && !this.deployed;
+      const G = this.gunOn, want = idle ? s.yaw : G ? Math.atan2(G.x - s.x, G.z - s.z) + flip : this.lock ? Math.atan2(this.lock.x - s.x, this.lock.z - s.z) + flip : s.yaw;
       u.aim = u.aim === undefined ? s.yaw : wrapAngle(u.aim + clamp(wrapAngle(want - u.aim), -2.5 * dt, 2.5 * dt));
       u.h.turret.rotation.y = wrapAngle(u.aim - s.yaw);
     }
-    if (u.h.barrel && (this.v.q === "salvo" || this.v.q === "heavyShell")) u.h.barrel.rotation.x = damp(u.h.barrel.rotation.x, this.deployed ? -0.75 : -0.25, 3, dt);
+    if (u.h.barrel && (this.v.q === "salvo" || this.v.q === "heavyShell")) raiseBarrel(u.h.barrel, this.deployed ? 0.75 : barrelBack(u.h.barrel) ? 0.08 : 0.25, dt);
     this.M.police.pose(u, dt, this.cls === "jet" ? this.V : vf);
   }
 
