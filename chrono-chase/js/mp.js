@@ -1132,7 +1132,9 @@ export class MP {
     for (const E of g.roster.values()) {
       if (E.team !== "racer" || E.status !== ST.FREE || E.id === this.myId) continue;
       const s = this.racerState(E); if (!s) continue;
-      out.push({ nid: E.nid, name: E.name, x: s.x, y: s.y || 0, z: s.z, vx: s.vx, vz: s.vz });
+      const B = E.bot && this.bots.find(b => b.E === E), C = this.cars.get(E.nid);
+      const tracked = B ? (B.eff && B.eff.track > 0) : !!(C && C.tracked);
+      out.push({ nid: E.nid, name: E.name, x: s.x, y: s.y || 0, z: s.z, vx: s.vx, vz: s.vz, tracked });
     }
     return out;
   }
@@ -1222,7 +1224,7 @@ export class MP {
       // seconds (after that, flying round them is the pilot's job)
       const a = Math.random() * Math.PI * 2, x0 = p.x - Math.sin(a) * 600, z0 = p.z - Math.cos(a) * 600;
       let top = 0;
-      for (let k = 0; k <= 12; k++) {
+      for (let k = 0; k <= 30; k++) {
         const x = x0 + Math.sin(a) * k * 20, z = z0 + Math.cos(a) * k * 20;
         this.ensureCity(x, z);
         for (const b of this.K.city.walls(x, z, 8)) top = Math.max(top, b.h);
@@ -1783,6 +1785,7 @@ export class MP {
     else if (this.flashT !== undefined) { this.flashT = undefined; $("mpFlash").style.opacity = 0; }
     this.vfxs.update(dt);
     this.drawTags();
+    this.drawLock();
     this.drawMap();
     this.topBar();
   }
@@ -1793,6 +1796,26 @@ export class MP {
     if (g.timer) { tm.textContent = fmtT(g.left); tm.classList.toggle("low", g.left < 30); }
     else { tm.textContent = fmtT(g.t); tm.classList.remove("low"); }
     $("mpFree").textContent = `${free} / ${racers.length} FREE`;
+  }
+  /* The seeker's box on the car being locked: wide and flashing while it
+     builds, closing in, solid red when locked. */
+  drawLock() {
+    const el = $("lockBox"), pl = this.pilot, S = pl && !pl.dead && pl.seek;
+    if (!el) return;
+    const T = S && document.body.classList.contains("map-on") && this.racerList().find(r => r.nid === S.nid);
+    if (!T) { if (el.className) el.className = ""; return; }
+    const cam = this.K.cam.cam;
+    v3.set(T.x, (T.y || 0) + 0.8, T.z).project(cam);
+    if (v3.z > 1) { el.className = ""; return; }
+    const W = innerWidth, H = innerHeight, sx = (v3.x * 0.5 + 0.5) * W, sy = (-v3.y * 0.5 + 0.5) * H;
+    const d = Math.hypot(T.x - cam.position.x, T.y - cam.position.y, T.z - cam.position.z);
+    const k = clamp(S.t / S.need, 0, 1), locked = k >= 1 && !S.lost;
+    const sz = clamp(2200 / Math.max(1, d), 44, 140) * (locked ? 1 : 1.9 - 0.9 * k);
+    el.className = "on " + (locked ? "locked" : "seek") + (S.lost ? " lost" : "");
+    el.style.width = el.style.height = sz.toFixed(0) + "px";
+    el.style.transform = `translate(${sx.toFixed(0)}px, ${sy.toFixed(0)}px) translate(-50%, -50%)`;
+    const lab = locked ? "LOCKED" : "LOCKING";
+    if (el.lastChild.textContent !== lab) el.lastChild.textContent = lab;
   }
   drawTags() {
     const g = this.game, cam = this.K.cam.cam, W = innerWidth, H = innerHeight, box = $("tags");

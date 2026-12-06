@@ -89,7 +89,7 @@ export const ABIL = {
   heavyShell:  { name: "HEAVY SHELL", cd: 6, range: 280, desc: "A big shell from far away" },
   deploy:      { name: "DEPLOY", cd: 1.5, desc: "Brace and reload twice as fast (toggle)" },
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
-  bombs:       { name: "BOMBS", cd: 8, desc: "Six bombs along your path" },
+  bombs:       { name: "BOMBS", cd: 8, range: 320, desc: "Six bombs on your path, or on a locked car" },
   gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
   gun25:       { name: "25 MM", cd: 0.9, desc: "Burst on the reticle" },
   hoverDash:   { name: "SIDE DASH", cd: 3, desc: "Dash the way you're steering" },
@@ -103,7 +103,7 @@ export const CONTROLS = {
   hover: "W/S thrust  ·  A/D turn  ·  SPACE drift  ·  SHIFT boost",
   air: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
   drone: "W/S fly  ·  A/D turn  ·  SPACE climb  ·  SHIFT descend",
-  jet: "W/S throttle  ·  A/D bank  ·  SPACE climb  ·  SHIFT dive",
+  jet: "W/S speed up / slow down  ·  A/D bank  ·  SPACE climb  ·  SHIFT dive",
   gunship: "MOUSE turn the view  ·  W A S D move the aim  ·  SHIFT faster  ·  WHEEL zoom"
 };
 
@@ -134,6 +134,18 @@ function tuning(type, u) {
 }
 
 const _obs = [];
+/* Weapons that need a missile lock: hold the car in your sights (in view,
+   nothing in between) this many seconds. */
+export const LOCK_T = { rockets: 1.0, salvo: 1.5, heavyShell: 1.5, bombs: 1.1 };
+/* Nothing solid between two points (buildings). */
+function sight(city, ax, ay, az, bx, by, bz) {
+  const dx = bx - ax, dy = by - ay, dz = bz - az, n = Math.max(2, Math.ceil(Math.hypot(dx, dz) / 2));
+  for (let i = 1; i < n; i++) {
+    const t = i / n, y = ay + dy * t;
+    for (const b of city.walls(ax + dx * t, az + dz * t, 0.2, _obs)) if (y < b.h && y > (b.base || 0) - 0.5) return false;
+  }
+  return true;
+}
 export class Pilot {
   /* M: what the pilot needs from the multiplayer session --
        police, city, fx, audio, nid, racers(), obstacles(out), emit(kind, data),
@@ -146,6 +158,8 @@ export class Pilot {
     this.hp = this.def.hp; this.maxHp = this.def.hp;
     this.fx = {};               // running effects: name -> seconds left
     this.timers = [];           // things that happen a moment later (a thrown strip landing)
+    this.lockNeed = LOCK_T[this.v.q] || LOCK_T[this.v.e] || 0;   // this vehicle has a seeker
+    this.seek = null;           // { nid, t, lost, need }: the car being locked on to
     this.heat = 0;              // jet guns
     this.lock = null;
     this.dead = false;
@@ -178,6 +192,7 @@ export class Pilot {
     this.sinceBoost += dt;
     if (this.sinceBoost > 1.5) this.energy = Math.min(100, this.energy + 14 * dt);
     this.lock = this.findLock();
+    if (this.lockNeed) this.seekStep(dt);
     // abilities
     if (I.tapQ) this.use("q");
     if (I.tapE) this.use("e");
@@ -218,12 +233,12 @@ export class Pilot {
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
     const fwd = I.throttle - I.brake;
     const wantX = fx * fwd * max, wantZ = fz * fwd * max;
-    const k = Math.min(1, acc / max * dt * 1.6);
+    const k = 1 - Math.exp(-(drone ? 3.6 : 1.6 + acc * 0.04) * dt);
     s.vx += (wantX - s.vx) * k; s.vz += (wantZ - s.vz) * k;
-    s.yawRate = damp(s.yawRate, I.steer * (drone ? 2.8 : 1.5), drone ? 9 : 5, dt);
+    s.yawRate = damp(s.yawRate, I.steer * (drone ? 2.9 : 1.85), drone ? 10 : 7, dt);
     s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
     const climb = (I.space ? 1 : 0) - (I.boost ? 1 : 0);
-    s.vy = damp(s.vy, climb * (drone ? 10 : 13), 4, dt);
+    s.vy = damp(s.vy, climb * (drone ? 11 : 17), 6, dt);
     s.x += s.vx * dt; s.z += s.vz * dt; s.y += s.vy * dt;
     const city = this.M.city, floor = city.surfaceAt(s.x, s.z, s.y) + (drone ? 1.3 : 3.2);
     if (s.y < floor) { s.y = floor; s.vy = Math.max(0, s.vy); }
@@ -250,25 +265,32 @@ export class Pilot {
   /* The jet: speed is life. */
   jetStep(dt, I) {
     const s = this.s, city = this.M.city;
-    const tgtV = clamp((this.Vset ?? 105) + (I.throttle - I.brake) * 45 * dt, 72, 150);
-    this.Vset = tgtV;
-    this.V = damp(this.V, tgtV, 1.2, dt);
-    s.yawRate = damp(s.yawRate, I.steer * 0.85, 2.5, dt);
+    // W speeds up, S slows down; let go and it holds the speed you left it at
+    this.V = clamp(this.V + (I.throttle - I.brake) * 42 * dt, 55, 165);
+    // A/D: bank hard and turn
+    s.yawRate = damp(s.yawRate, I.steer * 1.45, 4.5, dt);
     s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
+    // SPACE climbs, SHIFT dives
     const climb = (I.space ? 1 : 0) - (I.boost ? 1 : 0);
-    s.vy = damp(s.vy, climb * 42, 1.8, dt);
+    s.vy = damp(s.vy, climb * 55, 3.5, dt);
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw);
     s.vx = fx * this.V; s.vz = fz * this.V;
-    // a tower coming up in the next second and a half: the jet hauls itself
-    // up and over it (the street is still yours to hit)
-    let need = 0;
-    for (let k = 1; k <= 8; k++) {
-      const t = k * 0.2, x = s.x + s.vx * t, z = s.z + s.vz * t;
-      for (const b of city.walls(x, z, 6, _obs)) if (s.y > (b.base || 0) - 3) need = Math.max(need, (b.h + 6 - s.y) / t);
+    // ground or a tower in the next two seconds: warn, beeping -- it's still
+    // your hands on the stick
+    // (every few metres along the path: at full speed a tower slips between
+    // coarser checks)
+    let hit = 0;
+    const horizon = 2.5, n = Math.ceil(this.V * horizon / 4);
+    for (let k = 1; k <= n && !hit; k++) {
+      const t = k / n * horizon, x = s.x + s.vx * t, z = s.z + s.vz * t, y = s.y + s.vy * t;
+      if (y < city.groundAt(x, z) + 2) hit = t;
+      else for (const b of city.walls(x, z, 4, _obs)) if (y < b.h + 1 && y > (b.base || 0) - 3) { hit = t; break; }
     }
-    if (need > 0) {
-      s.vy = Math.max(s.vy, Math.min(75, need));
-      if (!(this.pullT > this.M.now() - 2.5)) { this.pullT = this.M.now(); this.M.say("PULL UP", "bad"); }
+    this.pullUp = hit;
+    if (hit) {
+      const now = this.M.now();
+      if (!(this.pullT > now - 1.6)) { this.pullT = now; this.M.say("PULL UP", "bad"); }
+      if (!(this.pullBeep > now - lerp(0.1, 0.4, hit / horizon))) { this.pullBeep = now; this.M.audio.beep && this.M.audio.beep(hit < 1 ? 980 : 760, 0.08, 0.4); }
     }
     s.x += s.vx * dt; s.z += s.vz * dt; s.y = Math.min(220, s.y + s.vy * dt);
     s.onGround = false;
@@ -375,8 +397,12 @@ export class Pilot {
   run(id, A) {
     const M = this.M, s = this.s, u = this.u, P = M.police;
     const fx = Math.sin(s.yaw), fz = Math.cos(s.yaw), lx = Math.cos(s.yaw), lz = -Math.sin(s.yaw);
-    const L = this.lock, inRange = r => L && Math.hypot(L.x - s.x, L.z - s.z) <= r;
-    const need = r => { if (!inRange(r)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; } return true; };
+    const seeker = !!LOCK_T[id], L = seeker ? this.lockedOn() : this.lock, inRange = r => L && Math.hypot(L.x - s.x, L.z - s.z) <= r;
+    const need = r => {
+      if (seeker && !L) { this.denyWhy = this.seek ? "LOCKING ON..." : "NO LOCK"; return false; }
+      if (!inRange(r)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
+      return true;
+    };
     const grid = yaw => Math.round(yaw / (Math.PI / 2)) * (Math.PI / 2);
     // points on the vehicle things come out of
     const rear = (up = 0.9) => [s.x - fx * (u.len * 0.5 + 0.2), s.y + up, s.z - fz * (u.len * 0.5 + 0.2)];
@@ -561,7 +587,9 @@ export class Pilot {
         const fall = Math.sqrt(2 * h / 22);                                    // time for a bomb to fall from here
         for (let k = 0; k < 6; k++) {
           const d = fall + k * 0.08;
-          P.shell(s.x + s.vx * d + lx * (Math.random() - 0.5) * 4, s.z + s.vz * d + lz * (Math.random() - 0.5) * 4, d, 6, 24, u);
+          // locked on: they steer onto the car (where it will be); otherwise a stick along the path
+          if (L) P.shell(L.x + L.vx * d + (Math.random() - 0.5) * 5, L.z + L.vz * d + (Math.random() - 0.5) * 5, d, 6, 24, u);
+          else P.shell(s.x + s.vx * d + lx * (Math.random() - 0.5) * 4, s.z + s.vz * d + lz * (Math.random() - 0.5) * 4, d, 6, 24, u);
         }
         M.audio.whoosh(s.x, s.z, 1); return V > 0;
       }
@@ -626,6 +654,44 @@ export class Pilot {
     if (L && Math.hypot(u.spot.x - L.x, u.spot.z - L.z) < 6) { this.spotT = (this.spotT || 0) + dt; if (this.spotT > 1) { this.spotT = 0; this.M.effect(L, "track", { t: 2.5, quiet: true }); } }
   }
   later(t, fn) { this.timers.push({ t, fn }); }
+  /* The seeker: keep a car in view, with clear air between, and the lock
+     builds (beeping faster) until it's locked; lose sight of it and the lock
+     is gone. */
+  seekStep(dt) {
+    const M = this.M, s = this.s, L = this.lock;
+    let range = 0;
+    for (const k of ["q", "e"]) if (LOCK_T[this.v[k]]) range = Math.max(range, ABIL[this.v[k]].range || 0);
+    const inSight = T => {
+      if (!T) return false;
+      const view = M.camYaw ? M.camYaw() : s.yaw, d = Math.hypot(T.x - s.x, T.z - s.z);
+      if (d > range * 1.05) return false;
+      const off = Math.abs(wrapAngle(Math.atan2(T.x - s.x, T.z - s.z) - view));
+      if (off > 0.65 && d > 20) return false;
+      // artillery fires over the rooftops: a car another cop has tagged
+      // (tracker, searchlight) counts as seen
+      if (this.cls === "car" && T.tracked) return true;
+      return sight(M.city, s.x, s.y + (this.cls === "car" ? (this.u.hgt || 2) : -0.5), s.z, T.x, (T.y || 0) + 0.8, T.z);
+    };
+    // the seeker stays on the car it's working on while that car stays in sight
+    let S = this.seek;
+    if (S) {
+      if (inSight(M.racerByNid(S.nid))) { S.t += dt; S.lost = 0; }
+      else {
+        S.lost += dt;
+        if (S.lost > 0.35) { if (S.t >= S.need) { M.say("LOCK LOST", "bad"); M.audio.beep && M.audio.beep(420, 0.18, 0.35); } this.seek = S = null; }
+      }
+    }
+    if (!S && L && inSight(L)) S = this.seek = { nid: L.nid, name: L.name, t: 0, lost: 0, beepT: 0, need: this.lockNeed };
+    if (!S || S.lost) return;
+    if (S.t >= S.need) { if (!S.done) { S.done = true; M.audio.beep && M.audio.beep(1760, 0.22, 0.4); } return; }
+    S.beepT -= dt;
+    if (S.beepT <= 0) { S.beepT = lerp(0.3, 0.07, S.t / S.need); M.audio.beep && M.audio.beep(1150, 0.045, 0.3); }
+  }
+  /* The car I'm locked on to (and still have in sight), if any. */
+  lockedOn() {
+    const S = this.seek;
+    return S && S.t >= S.need && !S.lost ? this.M.racerByNid(S.nid) : null;
+  }
   endFx(k) {
     if (k === "stealth" && this.u) this.u.lights = true;
   }

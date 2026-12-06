@@ -22,11 +22,11 @@ export class ChaseCam {
   snap(s) { this.yaw = s.yaw; this.off.set(-Math.sin(s.yaw) * 7, 2.3, -Math.cos(s.yaw) * 7); this.cy = s.y; this.pos.set(s.x - Math.sin(s.yaw) * 8, s.y + 3, s.z - Math.cos(s.yaw) * 8); }
 
   /* How far along the line from the car to the camera is clear of buildings (1 = all of it). */
-  clearTo(city, x0, y0, z0, x1, y1, z1) {
-    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, n = Math.max(2, Math.ceil(Math.hypot(dx, dy, dz) / 0.7));
+  clearTo(city, x0, y0, z0, x1, y1, z1, r = 0.45, step = 0.35) {
+    const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0, n = Math.max(2, Math.ceil(Math.hypot(dx, dy, dz) / step));
     for (let i = 1; i <= n; i++) {
       const t = i / n, y = y0 + dy * t;
-      if (city.walls(x0 + dx * t, z0 + dz * t, 0.45, _walls).some(b => y < b.h + 0.4 && y > (b.base || 0) - 0.5)) return Math.max(0, (i - 1.5) / n);
+      if (city.walls(x0 + dx * t, z0 + dz * t, r, _walls).some(b => y < b.h + 0.4 && y > (b.base || 0) - 0.5)) return Math.max(0, (i - 1.5) / n);
     }
     return 1;
   }
@@ -74,7 +74,7 @@ export class ChaseCam {
       for (const r of [0, 0.3, 0.6, 0.9, 1.2, 1.5]) {
         const [a, b, c] = raise(r);
         need = r;
-        if (this.clearTo(ctx.city, s.x, s.y + 1.2, s.z, s.x + a, this.cy + b, s.z + c) >= 1) break;
+        if (this.clearTo(ctx.city, s.x, s.y + 1.2, s.z, s.x + a, this.cy + b, s.z + c, 0.6, 1) >= 1) break;
       }
       this.rise = damp(this.rise || 0, need, need > (this.rise || 0) ? 7 : 1.5, dt);
       if (this.rise > 0.01) [ox, oy, oz] = raise(this.rise);
@@ -92,8 +92,16 @@ export class ChaseCam {
     if (ctx.city) {
       const fx0 = s.x, fy0 = s.y + 1.2, fz0 = s.z;
       const dx = want.x - fx0, dy = want.y - fy0, dz = want.z - fz0, L = Math.hypot(dx, dy, dz);
+      // in: fast but continuous (an instant snap made the view jump about
+      // when the line just grazed a corner); out: only as far as the line is
+      // clear by a wider margin, so it doesn't flick in and out at an edge
       const clear = this.clearTo(ctx.city, fx0, fy0, fz0, want.x, want.y, want.z);
-      this.occ = Math.min(clear, damp(this.occ ?? 1, 1, 2.2, dt));
+      const occ = this.occ ?? 1;
+      if (clear < occ) this.occ = clear < occ - 0.5 && clear < 0.25 ? damp(occ, clear, 40, dt) : damp(occ, clear, 16, dt);
+      else if (occ < 1) {
+        const wide = this.clearTo(ctx.city, fx0, fy0, fz0, want.x, want.y, want.z, 1.3);
+        this.occ = Math.max(occ, Math.min(damp(occ, 1, 2.2, dt), Math.max(wide, clear * 0.85)));
+      }
       if (this.occ < 1) {
         const k = Math.max(this.occ, Math.min(1, 1.6 / (L || 1)));
         want.set(fx0 + dx * k, fy0 + dy * k, fz0 + dz * k);

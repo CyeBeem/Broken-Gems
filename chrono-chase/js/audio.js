@@ -40,6 +40,14 @@ export class Audio {
   /* Must be called from a user gesture. */
   start() {
     if (this.ok) { this.ctx.resume(); return; }
+    // one bad number (a unit with no velocity yet, say) must never throw out of
+    // the audio graph: a throw mid-update left sirens and engines stuck
+    if (!AudioParam.prototype._ccSafe) {
+      const sta = AudioParam.prototype.setTargetAtTime, svt = AudioParam.prototype.setValueAtTime;
+      AudioParam.prototype.setTargetAtTime = function (v, t, c) { return Number.isFinite(v) && Number.isFinite(t) && Number.isFinite(c) ? sta.call(this, v, t, c) : this; };
+      AudioParam.prototype.setValueAtTime = function (v, t) { return Number.isFinite(v) && Number.isFinite(t) ? svt.call(this, v, t) : this; };
+      AudioParam.prototype._ccSafe = true;
+    }
     const C = window.AudioContext || window.webkitAudioContext;
     if (!C) return;
     const ctx = this.ctx = new C({ latencyHint: "interactive" });
@@ -75,6 +83,14 @@ export class Audio {
     this.buildEngine();
     this.buildLoops();
     this.sirens = [0, 1, 2].map(() => this.buildSiren());
+    this.voices = [];
+    // Windows switching output device, a Bluetooth headset dropping out, the
+    // browser parking the tab: the context gets suspended and stays silent
+    // until someone resumes it
+    const wake = () => { if (this.ctx.state !== "running" && this.ctx.state !== "closed") this.ctx.resume().catch(() => {}); };
+    for (const ev of ["pointerdown", "keydown", "focus", "visibilitychange"]) window.addEventListener(ev, wake, true);
+    ctx.onstatechange = () => { if (ctx.state === "suspended" || ctx.state === "interrupted") setTimeout(wake, 250); };
+    this.wakeT = setInterval(wake, 2000);
     this.ok = true;
   }
   applyVolume() {
@@ -179,10 +195,20 @@ export class Audio {
   play(name, o = {}) {
     if (!this.ok) return null;
     const b = this.pick(name); if (!b) return null;
+    const c = this.ctx;
+    // what is still sounding, counted from when each one ends (not from
+    // onended, which never comes for a voice that didn't get to play)
+    const now = c.currentTime;
+    if (this.voices.length && this.voices[0].end < now) {
+      this.voices = this.voices.filter(v => v.end >= now);
+      this.live = {}; for (const v of this.voices) this.live[v.name] = (this.live[v.name] || 0) + 1;
+      this.total = this.voices.length;
+    }
     const live = this.live[name] || 0;
     if (live >= (o.cap || 6) || this.total >= 56) return null;
-    const c = this.ctx; let t = c.currentTime + (o.delay || 0);
+    let t = now + (o.delay || 0);
     let vol = o.vol ?? 1, head;
+    if (!Number.isFinite(vol) || (o.x !== undefined && !(Number.isFinite(o.x) && Number.isFinite(o.z)))) return null;
     const src = c.createBufferSource(); src.buffer = b;
     src.playbackRate.value = (o.rate || 1) * (1 + (Math.random() - 0.5) * (o.vary ?? 0.08));
     const g = c.createGain();
@@ -204,8 +230,10 @@ export class Audio {
     }
     g.gain.value = vol;
     src.start(t, o.offset || 0);
-    this.live[name] = live + 1; this.total++;
-    src.onended = () => { this.live[name]--; this.total--; };
+    const end = t + (b.duration - (o.offset || 0)) / Math.max(0.05, src.playbackRate.value) + 0.05;
+    let i = this.voices.length; while (i > 0 && this.voices[i - 1].end > end) i--;
+    this.voices.splice(i, 0, { name, end });
+    this.live[name] = live + 1; this.total = this.voices.length;
     return { src, g, at: t };
   }
   /* Everything else ducks under a big bang close by, and recovers. */
@@ -364,6 +392,10 @@ export class Audio {
      world: { sirens, heli: {d, x, z}, jets: [{id, x, y, z, vx, vy, vz}], rain } */
   update(dt, car, world) {
     if (!this.ok) return;
+    try { this.updateInner(dt, car, world); }
+    catch (e) { if (!this.warned) { this.warned = true; console.warn("audio update", e); } }
+  }
+  updateInner(dt, car, world) {
     const t = this.ctx.currentTime;
     const v = Math.max(0, car.speed);
     // ── gearbox ──
@@ -532,6 +564,15 @@ export class Audio {
     this.play("incoming", { x, z, ref: 40, vol: 0.55, offset: Math.max(0, 1.1 - tLeft), travel: false, cap: 4 });
   }
   zap() { this.play("zap", { vol: 0.6, cap: 3 }); }
+  /* A cockpit tone: lock-on beeps, the pull-up warning. */
+  beep(f = 1000, dur = 0.06, vol = 0.3) {
+    if (!this.ok || !Number.isFinite(f + dur + vol)) return;
+    const c = this.ctx, t = c.currentTime, o = c.createOscillator(), g = c.createGain(), lp = this.filter("lowpass", 3400);
+    o.type = "square"; o.frequency.value = f;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol * 0.22, t + 0.004); g.gain.setTargetAtTime(0, t + dur, 0.012);
+    o.connect(lp).connect(g).connect(this.sfx);
+    o.start(t); o.stop(t + dur + 0.1);
+  }
   whoosh(x, z, amt = 1) { this.play("whoosh", { x, z, ref: 12, vol: 0.55 * amt, travel: false, cap: 3 }); }
 
   /* Stopped time: the inhale, the hit, the clock, and time letting go.

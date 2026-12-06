@@ -533,8 +533,15 @@ export class MPUI {
     const boostBar = pl.cls === "car" || pl.cls === "moto" || pl.cls === "hover" ? pl.energy / 100 : 1;
     set("b", boostBar.toFixed(2), v => $("cbBar").style.setProperty("--v", v));
     set("bon", !!pl.boosting, v => $("cbTile").classList.toggle("on", v));
-    const L = pl.lock, needs = ABIL[pl.v.q].range || ABIL[pl.v.e].range;
-    const txt = L ? `LOCKED <b>${esc(L.name)}</b> ${Math.round(Math.hypot(L.x - pl.s.x, L.z - pl.s.z))} M` : needs ? "NO TARGET IN RANGE" : "";
+    const L = pl.lock, needs = ABIL[pl.v.q].range || ABIL[pl.v.e].range, S = pl.seek;
+    const dist = T => Math.round(Math.hypot(T.x - pl.s.x, T.z - pl.s.z)) + " M";
+    let txt = L ? `TARGET <b>${esc(L.name)}</b> ${dist(L)}` : needs ? "NO TARGET IN RANGE" : "";
+    if (pl.lockNeed) {
+      const T = S && pl.M.racerByNid(S.nid);
+      txt = !S || !T ? (L ? `<b>${esc(L.name)}</b> NOT IN SIGHT` : "NO TARGET IN RANGE")
+        : S.t >= S.need && !S.lost ? `LOCKED ON <b>${esc(T.name)}</b> ${dist(T)}` : `LOCKING <b>${esc(T.name)}</b> ${Math.round(Math.min(1, S.t / S.need) * 100)}%`;
+    }
+    if (pl.pullUp) txt = "<b>PULL UP</b> · " + txt;
     set("lock", txt, v => { $("copLock").innerHTML = v; });
   }
   copDeny(k, why) {
