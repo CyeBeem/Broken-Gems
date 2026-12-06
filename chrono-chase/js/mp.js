@@ -1058,6 +1058,7 @@ export class MP {
       }
       for (const k of ["zap", "snare", "track"]) if (B.eff[k] > 0) B.eff[k] -= dt;
       B.immune = Math.max(0, B.immune - dt);
+      b.blocked = B.eff.zap > 0 || B.eff.snare > 0;
       b.step(dt, city, cops);
       if (B.eff.zap > 0) { c.vx *= Math.exp(-1.2 * dt); c.vz *= Math.exp(-1.2 * dt); }
       if (B.eff.snare > 0) { c.vx *= Math.exp(-0.9 * dt); c.vz *= Math.exp(-0.9 * dt); }
@@ -1067,11 +1068,11 @@ export class MP {
         if (B.eff.harpoon.t <= 0 || !u) B.eff.harpoon = null;
         else { const dx = u.x - c.x, dz = u.z - c.z, d = Math.hypot(dx, dz) || 1; if (d > 7) { c.vx += dx / d * 16 * dt; c.vz += dz / d * 16 * dt; } }
       }
-      const w = b.maybeWarp(city);
+      const w = b.maybeWarp(city) || b.maybeRewind(cops);
       if (w) {
         const a = [w.from.x, w.from.y, w.from.z, w.from.yaw], z = [w.to.x, w.to.y, w.to.z, w.to.yaw];
-        this.ev("tw", { a, b: z, pink: 0 });
-        this.K.audio.timeStop(false, 0.3, true);
+        this.ev("tw", { a, b: z, pink: w.rewind ? 1 : 0 });
+        this.K.audio.timeStop(!!w.rewind, 0.3, true);
       }
       // spikes
       city.propsNear(c.x, c.z, 1.5, _props);
@@ -1402,7 +1403,7 @@ export class MP {
     if (this.role === "host") {
       for (const B of this.bots) {
         const b = B.bot;
-        list.push(this.recCar(b.car, B.E.nid, B.E.paint, B.E.status, { flags: b.ctl.boost ? F.BOOST : 0, tracked: B.eff.track > 0, hp: b.hp / 100, bust: b.bust }));
+        list.push(this.recCar(b.car, B.E.nid, B.E.paint, B.E.status, { flags: (b.ctl.boost ? F.BOOST : 0) | (b.ctl.rocket ? F.ROCKET : 0), tracked: B.eff.track > 0, hp: b.hp / 100, bust: b.bust }));
       }
       // the AI units nearest a getaway car first
       const free = [...this.ctxs.values()].map(C => C.p);
