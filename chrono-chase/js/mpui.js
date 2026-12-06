@@ -3,7 +3,7 @@
    picker, the police HUD and the results. The session (mp.js) calls in. */
 
 import { Lobbies } from "./net.js";
-import { GROUPS, VEH, ABIL, CONTROLS, statsOf } from "./pilot.js";
+import { GROUPS, VEH, ABIL, CONTROLS, statsOf, GUN_HEAT } from "./pilot.js";
 import { UNITS } from "./config.js";
 import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
@@ -128,7 +128,7 @@ export class MPUI {
     on("btnMmResume", () => mp.toggleMenu());
     on("btnMmVehicle", () => { mp.toggleMenu(); mp.startReset(); });
     on("btnMmLeave", () => mp.leave());
-    on("btnMrLobby", () => mp.backToLobby());
+    on("btnMrLobby", () => mp.offline ? mp.soloAgain() : mp.backToLobby());
     on("btnMrLeave", () => mp.leave());
   }
 
@@ -516,15 +516,17 @@ export class MPUI {
   copTiles(pl) {
     $("cqName").textContent = ABIL[pl.v.q].name;
     $("ceName").textContent = ABIL[pl.v.e].name;
+    $("cxTile").hidden = !pl.v.x; if (pl.v.x) $("cxName").textContent = ABIL[pl.v.x].name;
     $("cbName").textContent = BOOST[pl.cls];
     this.hud = {};
   }
   copHud(pl) {
     const H = this.hud || (this.hud = {});
     const set = (k, v, fn) => { if (H[k] !== v) { H[k] = v; fn(v); } };
-    for (const k of ["q", "e"]) {
-      const A = ABIL[pl.v[k]], tile = $(k === "q" ? "cqTile" : "ceTile");
-      const fill = A.hold ? 1 - pl.heat : A.cd ? 1 - pl.cd[k] / A.cd : 1;
+    for (const k of pl.v.x ? ["q", "e", "x"] : ["q", "e"]) {
+      const A = ABIL[pl.v[k]], tile = $(k === "q" ? "cqTile" : k === "e" ? "ceTile" : "cxTile");
+      const G = pl.gunOn && pl.gunOn.k === k ? pl.gunOn : null;
+      const fill = G ? 1 - (G.t || 0) / GUN_HEAT : A.hold ? 1 - pl.heat : A.cd ? 1 - Math.min(1, pl.cd[k] / (pl.cd[k] > A.cd ? 7 : A.cd)) : 1;
       set(k + "v", fill.toFixed(2), v => tile.querySelector(".bar").style.setProperty("--v", v));
       const onNow = (A.hold && this.K.input.has("KeyQ") && !pl.over) || (pl.v[k] === "deploy" && pl.deployed) || (pl.v[k] === "searchlight" && pl.searchOn) || (pl.gunOn && pl.gunOn.k === k) || (pl.fx[pl.v[k]] > 0);
       set(k + "on", !!onNow, v => tile.classList.toggle("on", v));
@@ -545,13 +547,13 @@ export class MPUI {
     set("lock", txt, v => { $("copLock").innerHTML = v; });
   }
   copDeny(k, why) {
-    const tile = $(k === "q" ? "cqTile" : "ceTile");
+    const tile = $(k === "q" ? "cqTile" : k === "e" ? "ceTile" : "cxTile");
     tile.classList.remove("deny"); void tile.offsetWidth; tile.classList.add("deny");
     this.K.audio.ui("denied");
     if (why) this.mp.G.hud.callout(why, "bad");
   }
   copFired(k) {
-    const tile = $(k === "q" ? "cqTile" : "ceTile");
+    const tile = $(k === "q" ? "cqTile" : k === "e" ? "ceTile" : "cxTile");
     tile.classList.remove("fire"); void tile.offsetWidth; tile.classList.add("fire");
   }
 
@@ -586,6 +588,11 @@ export class MPUI {
     }).join("");
     this.K.showScreen("mpResults");
     this.K.audio.chime(won ? "mission" : "other");
+    // solo: no lobby to go back to
+    const solo = !!this.mp.offline;
+    $("btnMrLobby").querySelector("span").textContent = solo ? "PLAY AGAIN" : "BACK TO LOBBY";
+    $("btnMrLeave").querySelector("span").textContent = solo ? "MENU" : "LEAVE";
+    if (solo) { clearInterval(this.resT); $("mrBack").textContent = ""; return; }
     let t = 20;
     const tick = () => { $("mrBack").textContent = t > 0 ? `BACK TO THE LOBBY IN ${t}` : "BACK TO THE LOBBY"; };
     tick();

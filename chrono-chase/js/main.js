@@ -1263,7 +1263,7 @@ function loop(t) {
 
 /* ── screens ─────────────────────────────────────────────────────────────── */
 const SCREENS = ["titleScreen", "pauseScreen", "deadScreen", "boardScreen", "settingsScreen", "loadingScreen",
-  "mpScreen", "mpCreateScreen", "mpBrowseScreen", "mpLobbyScreen", "vehScreen", "mpMenu", "mpResults"];
+  "playScreen", "mpScreen", "mpCreateScreen", "mpBrowseScreen", "mpLobbyScreen", "vehScreen", "mpMenu", "mpResults"];
 let screenBack = null;
 function showScreen(id, back) {
   for (const s of SCREENS) $(s).classList.toggle("show", s === id);
@@ -1335,7 +1335,14 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<"
 
 function bindUI() {
   const click = (id, fn) => $(id).addEventListener("click", e => { audio.start(); music.start(); audio.ui("click"); fn(e); });
-  click("btnPlay", () => newRun());
+  // play: runner (the run as ever) or cop (solo, with the squad)
+  const copMode = v => { Prefs.set("soloCops", v); for (const b of $("copMode").children) b.classList.toggle("on", b.dataset.v === v); };
+  click("btnPlay", () => { $("copOpts").hidden = true; $("pkCop").classList.remove("picked"); showScreen("playScreen", "titleScreen"); });
+  click("pkRunner", () => newRun());
+  click("pkCop", () => { copMode(Prefs.get("soloCops", "sandbox")); $("copOpts").hidden = false; $("pkCop").classList.add("picked"); });
+  for (const b of $("copMode").children) b.addEventListener("click", () => { audio.ui("click"); copMode(b.dataset.v); });
+  click("btnCopGo", () => mp.solo(Prefs.get("soloCops", "sandbox")));
+  click("btnPlayBack", () => showScreen("titleScreen"));
   click("btnContinue", () => continueRun());
   click("btnBoard", () => openBoard("titleScreen"));
   click("btnSettings", () => { syncSettings(); showScreen("settingsScreen", "titleScreen"); });

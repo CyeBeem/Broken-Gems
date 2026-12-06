@@ -519,13 +519,15 @@ export class Police {
   }
   /* Fire one at a car (tgt: its network id; 0 = the player, single player).
      aim: where the car is now, to point the missile at it off the rail. */
-  missile(u, tgt, dmg, aim) {
+  missile(u, tgt, dmg, aim, breed) {
     const o = this.missileFrom(u);
     let dx = Math.sin(u.yaw), dy = -0.15, dz = Math.cos(u.yaw);
     if (aim) { dx = aim.x - o.x; dy = (aim.y || 0) + 0.7 - o.y; dz = aim.z - o.z; }
     const n = Math.hypot(dx, dy, dz) || 1;
     const d = { id: (Math.random() * 1e9) | 0, x: o.x, y: o.y, z: o.z, dx: dx / n, dy: dy / n, dz: dz / n,
       v: Math.max(tgt ? MSL.min : 75, Math.hypot(u.vx || 0, u.vz || 0)), tgt: tgt || 0, dmg, u: u.nid || 0 };
+    // a different breed (o: mul, min, fuel, turn, v) -- the gunship's heat seeker
+    if (breed) Object.assign(d, breed, { v: Math.max(d.v, breed.v || 0) });
     this.addMissile(d);
     if (this.net) this.net("m", d);
   }
@@ -541,7 +543,7 @@ export class Police {
   missileStep(s, dt, p) {
     const fx = this.g.fx, city = this.g.city;
     s.age += dt;
-    if (s.age > MSL.fuel) {
+    if (s.age > (s.fuel || MSL.fuel)) {
       // burnt out: it blows itself up in the air, harmlessly
       fx.explosion(s.x, s.y, s.z, 0.25);
       this.g.audio && this.g.audio.explode(s.x, s.z, 0.2);
@@ -551,7 +553,7 @@ export class Police {
     let want = s.v;
     if (T && !s.lost) {
       const tvx = T.vx || 0, tvz = T.vz || 0;
-      want = Math.max(MSL.min, Math.hypot(tvx, tvz) * MSL.mul);
+      want = Math.max(s.min || MSL.min, Math.hypot(tvx, tvz) * (s.mul || MSL.mul));
       const ex = T.x - s.x, ey = (T.y || 0) + 0.7 - s.y, ez = T.z - s.z, d = Math.hypot(ex, ey, ez) || 1;
       // a little lead: where the car will be
       const lead = Math.min(1.2, d / Math.max(10, s.v)) * 0.6;
@@ -560,7 +562,7 @@ export class Police {
       const ang = Math.acos(clamp(s.dx * ax + s.dy * ay + s.dz * az, -1, 1));
       if (ang > MSL.gimbal && s.age > 0.35) s.lost = true;          // the car slipped off its nose: it flies on blind
       else if (ang > 1e-4) {
-        const k = Math.min(1, MSL.turn * dt / ang);
+        const k = Math.min(1, (s.turn || MSL.turn) * dt / ang);
         s.dx += (ax - s.dx) * k; s.dy += (ay - s.dy) * k; s.dz += (az - s.dz) * k;
         const m = Math.hypot(s.dx, s.dy, s.dz) || 1; s.dx /= m; s.dy /= m; s.dz /= m;
       }

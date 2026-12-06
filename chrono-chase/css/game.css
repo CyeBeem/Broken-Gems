@@ -35,10 +35,10 @@ button, input, select { font: inherit; color: inherit; }
 #hud { position: absolute; inset: 0; transform-style: preserve-3d; will-change: transform; transition: opacity .3s; }
 .corner { position: absolute; transform-style: preserve-3d; }
 .corner.tl { left: 34px; top: 30px; transform: rotateY(16deg) translateZ(-20px); transform-origin: left center; }
-.corner.tr { right: 34px; top: 30px; transform: rotateY(-16deg) translateZ(-20px); transform-origin: right center; text-align: right; }
+.corner.tr { right: calc(34px + var(--feedW, 0px)); top: 30px; transform: rotateY(-16deg) translateZ(-20px); transform-origin: right center; text-align: right; }
 .corner.bl { left: 38px; bottom: 34px; transform: rotateY(18deg) rotateX(-6deg); transform-origin: left bottom; }
-.corner.br { right: 38px; bottom: 34px; transform: rotateY(-18deg) rotateX(-6deg); transform-origin: right bottom; }
-.corner.top { left: 50%; top: 22px; transform: translateX(-50%) rotateX(14deg); transform-origin: center top; }
+.corner.br { right: calc(38px + var(--feedW, 0px)); bottom: 34px; transform: rotateY(-18deg) rotateX(-6deg); transform-origin: right bottom; }
+.corner.top { left: calc(var(--mainW, 100vw) / 2); top: 22px; transform: translateX(-50%) rotateX(14deg); transform-origin: center top; }
 
 .bar { display: block; position: relative; height: 6px; background: rgba(255, 255, 255, 0.1); transform: skewX(var(--skew)); overflow: hidden; }
 .bar > b { position: absolute; inset: 0; background: var(--text); transform-origin: left; transform: scaleX(var(--v, 0)); }
@@ -147,7 +147,7 @@ body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9
 @keyframes done { 0% { background: var(--gold); color: #000; } 25% { background: var(--ink); color: var(--text); } 75% { translate: 0 0; opacity: 1; } 100% { translate: -80px 0; opacity: 0; } }
 
 /* callouts */
-#callouts { position: absolute; left: 50%; top: 27%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#callouts { position: absolute; left: calc(var(--mainW, 100vw) / 2); top: 27%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .call { display: flex; flex-direction: column; align-items: center; animation: callIn .35s cubic-bezier(.2, 1.4, .4, 1) both; transition: opacity .4s, translate .4s; }
 .call span { font: italic 800 44px/1 var(--num); letter-spacing: .02em; padding: 2px 18px; transform: skewX(var(--skew)); }
 .call em { font: 600 12px var(--ui); letter-spacing: .24em; color: var(--mute); font-style: normal; margin-top: 2px; }
@@ -200,6 +200,10 @@ body.arrest #deadScreen.show .panel { animation: slideUp .7s cubic-bezier(.2, .9
 .btn:hover, .btn:focus-visible { translate: 8px 0; outline: none; }
 .btn:hover::before, .btn:focus-visible::before { transform: none; }
 .btn.primary { background: var(--text); color: var(--ink-solid); }
+#copOpts { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 6px 0 4px; animation: fadeIn .3s; }
+#copOpts[hidden] { display: none; }
+#pkCop.picked { background: var(--text); color: var(--ink-solid); }
+#pkCop.picked small { color: #4a4652; }
 .btn.primary small { color: #4a4652; }
 .btn.primary::before { background: var(--red); }
 .btn.ghost { background: transparent; }
@@ -425,7 +429,7 @@ kbd { font: 700 11px var(--ui); letter-spacing: .12em; color: var(--text); backg
 .ntag.tracked b { background: var(--red); color: #fff; }
 .ntag .hp { width: 46px; height: 3px; background: rgba(255, 255, 255, 0.15); }
 .ntag .hp i { display: block; height: 100%; background: var(--text); }
-#mpTop { position: absolute; left: 50%; top: 140px; transform: translateX(-50%) skewX(var(--skew)); display: flex; gap: 18px; align-items: baseline; background: var(--ink); padding: 6px 18px; }
+#mpTop { position: absolute; left: calc(var(--mainW, 100vw) / 2); top: 140px; transform: translateX(-50%) skewX(var(--skew)); display: flex; gap: 18px; align-items: baseline; background: var(--ink); padding: 6px 18px; }
 #mpTop > * { transform: skewX(calc(-1 * var(--skew))); }
 #mpTimer { font: italic 800 30px/1 var(--num); font-variant-numeric: tabular-nums; }
 #mpTimer.low { color: var(--red); animation: blink .8s steps(2) infinite; }
@@ -433,11 +437,11 @@ kbd { font: 700 11px var(--ui); letter-spacing: .12em; color: var(--text); backg
 #mpRole.racer { color: var(--cyan); }
 #mpRole.police { color: var(--red); }
 body.mp-nohud #mpTop { top: 24px; }
-#mpFeed { position: absolute; right: 34px; top: 150px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+#mpFeed { position: absolute; right: calc(34px + var(--feedW, 0px)); top: 150px; display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
 #mpFeed div { font: 600 13px var(--ui); letter-spacing: .08em; background: var(--ink); padding: 5px 12px; transform: skewX(var(--skew)); animation: slideIn .3s; transition: opacity .5s; }
 #mpFeed div b { font-weight: 700; }
 #mpFeed div.out { opacity: 0; }
-#copHud { position: absolute; right: 38px; bottom: 34px; display: none; transform: rotateY(-18deg) rotateX(-6deg); transform-origin: right bottom; }
+#copHud { position: absolute; right: calc(38px + var(--feedW, 0px)); bottom: 34px; display: none; transform: rotateY(-18deg) rotateX(-6deg); transform-origin: right bottom; }
 #copHud .bar { margin-top: 7px; height: 5px; width: 100%; }
 #copHud .bar.cd b { background: var(--cyan); }
 #ceTile .bar.cd b { background: var(--pink); }
@@ -452,7 +456,7 @@ body.role-police.map-on #miniMap { display: block; animation: slideIn .3s; }
 body.mp-menu-open #miniMap { display: none; }
 body.role-police .corner.br, body.role-police .corner.tl, body.role-spec #hud { display: none; }
 body.role-spec #hud, body.watch-other #hud { display: none; }
-#reticle { position: absolute; left: 50%; top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); display: none; }
+#reticle { position: absolute; left: calc(var(--mainW, 100vw) / 2); top: 50%; width: 120px; height: 120px; transform: translate(-50%, -50%); display: none; }
 #reticle i { position: absolute; background: rgba(255, 255, 255, 0.8); }
 #reticle i:nth-child(1) { left: 0; top: 59px; width: 40px; height: 2px; } #reticle i:nth-child(2) { right: 0; top: 59px; width: 40px; height: 2px; }
 #reticle i:nth-child(3) { top: 0; left: 59px; width: 2px; height: 40px; } #reticle i:nth-child(4) { bottom: 0; left: 59px; width: 2px; height: 40px; }
@@ -468,6 +472,21 @@ body.gunship #reticle { display: block; }
 #lockBox span { position: absolute; left: 50%; top: 100%; transform: translate(-50%, 6px); font: 700 11px var(--ui); letter-spacing: .2em; color: #ffd34a; white-space: nowrap; }
 #lockBox.seek { animation: lockBlink .22s steps(2, jump-none) infinite; }
 #lockBox.lost { opacity: .35; animation: none; }
+/* the spotter feed's readout, over the right-hand half */
+#feedHud { position: absolute; right: 0; top: 0; bottom: 0; width: 0; display: none; pointer-events: none; overflow: hidden; color: #b9ffb0; font: 700 12px var(--ui); letter-spacing: .18em; text-shadow: 0 0 6px rgba(120, 255, 120, .6); }
+#feedHud.on { display: block; }
+#feedHud .fh-top { position: absolute; left: 22px; top: 18px; white-space: nowrap; }
+#feedHud .fh-top b { color: #fff; }
+#feedHud .fh-bot { position: absolute; left: 22px; bottom: 18px; white-space: nowrap; opacity: .8; }
+#feedHud .rec { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ff4b4b; margin-right: 10px; vertical-align: 0; animation: recBlink 1s steps(2, jump-none) infinite; box-shadow: 0 0 8px #ff4b4b; }
+@keyframes recBlink { 50% { opacity: 0; } }
+#feedHud .fh-x { position: absolute; left: 50%; top: 50%; width: 70px; height: 70px; transform: translate(-50%, -50%); }
+#feedHud .fh-x i { position: absolute; width: 18px; height: 18px; border: 0 solid #b9ffb0; }
+#feedHud .fh-x i:nth-child(1) { left: 0; top: 0; border-left-width: 2px; border-top-width: 2px; }
+#feedHud .fh-x i:nth-child(2) { right: 0; top: 0; border-right-width: 2px; border-top-width: 2px; }
+#feedHud .fh-x i:nth-child(3) { left: 0; bottom: 0; border-left-width: 2px; border-bottom-width: 2px; }
+#feedHud .fh-x i:nth-child(4) { right: 0; bottom: 0; border-right-width: 2px; border-bottom-width: 2px; }
+#feedHud .fh-x::after { content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; transform: translate(-50%, -50%); background: #b9ffb0; }
 #lockBox.edge span { top: auto; bottom: 100%; transform: translate(-50%, -6px); }
 #lockBox.locked i { border-color: var(--red); filter: drop-shadow(0 0 6px rgba(255, 42, 68, .8)); }
 #lockBox.locked span { color: var(--red); }
@@ -483,7 +502,7 @@ body.gunship #reticle { display: block; }
 #mslWarn.s3 b { animation: lockBlink .16s steps(2, jump-none) infinite; }
 #mslWarn i { display: none; width: 0; height: 0; border-left: 13px solid transparent; border-right: 13px solid transparent; border-bottom: 24px solid var(--red); filter: drop-shadow(0 0 8px rgba(255, 42, 68, .8)); margin-bottom: 6px; }
 #mslWarn.s3 i { display: block; }
-#reviveBox, #resetBox, #specBar { position: absolute; left: 50%; transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 6px; }
+#reviveBox, #resetBox, #specBar { position: absolute; left: calc(var(--mainW, 100vw) / 2); transform: translateX(-50%); display: none; flex-direction: column; align-items: center; gap: 6px; }
 #reviveBox { bottom: 30%; }
 #reviveBox.show, #resetBox.show, #specBar.show { display: flex; }
 #reviveBox span { font: italic 800 24px/1 var(--num); letter-spacing: .1em; }
@@ -496,7 +515,7 @@ body.gunship #reticle { display: block; }
 #specBar > * { transform: skewX(calc(-1 * var(--skew))); }
 #specBar span, #specBar em { font: 600 11px var(--ui); letter-spacing: .2em; color: var(--mute); font-style: normal; }
 #specBar b { font: italic 800 26px/1 var(--num); }
-#mpCenter { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); text-align: center; }
+#mpCenter { position: absolute; left: calc(var(--mainW, 100vw) / 2); top: 40%; transform: translateX(-50%); text-align: center; }
 #mpCenter .big { font: italic 800 72px/1 var(--num); transform: skewX(-8deg); }
 #mpCenter .big.red { color: var(--red); }
 #mpCenter .sub { font: 600 13px var(--ui); letter-spacing: .26em; color: var(--mute); margin-top: 8px; }

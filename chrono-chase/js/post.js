@@ -75,6 +75,10 @@ export class Post {
       uCountdown: { value: 0 }, uSurge: { value: 0 }
     };
     this.mFinal = new THREE.ShaderMaterial({ uniforms: this.U, vertexShader: VERT, fragmentShader: FINAL });
+    // the spotter feed: a second camera on half the screen, through a
+    // military screen (set this.feed = { cam, k 0..1 } to show it)
+    this.feed = null;
+    this.mFeed = new THREE.ShaderMaterial({ uniforms: { tSrc: { value: null }, uTime: this.U.uTime, uRes: { value: new THREE.Vector2(1, 1) } }, vertexShader: VERT, fragmentShader: FEED });
     this.resize(+new URLSearchParams(location.search).get("w") || innerWidth, +new URLSearchParams(location.search).get("h") || innerHeight);
   }
 
@@ -88,6 +92,8 @@ export class Post {
       minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, colorSpace: THREE.LinearSRGBColorSpace });
     this.disposeTargets();
     this.rtScene = mk(sw, sh, true, this.quality === "high" && this.r.capabilities.isWebGL2 ? 4 : 0);
+    if (this.rtFeed) this.rtFeed.dispose();
+    this.rtFeed = mk(Math.max(160, Math.floor(sw * 0.55)), Math.max(120, Math.floor(sh * 0.8)), true);
     this.bloomRT = [];
     let bw = Math.max(2, sw >> 1), bh = Math.max(2, sh >> 1);
     for (let k = 0; k < this.levels; k++) {
@@ -117,7 +123,13 @@ export class Post {
   }
 
   render(scene, camera) {
-    const r = this.r;
+    const r = this.r, F = this.feed;
+    // split: the feed slides in from the right; the main view keeps its
+    // proportions in what's left
+    const ek = F && F.k > 0.002 ? F.k * F.k * (3 - 2 * F.k) : 0, pw = Math.round(this.w * 0.5 * ek), mw = this.w - pw;
+    this.mw = mw;          // how wide the main view is (the HUD lines up with it)
+    const a0 = camera.aspect;
+    if (pw > 1) { camera.aspect = mw / this.h; camera.updateProjectionMatrix(); }
     r.setRenderTarget(this.rtScene);
     r.render(scene, camera);
     // bloom: bright pass into level 0, then down, then back up adding
@@ -140,9 +152,47 @@ export class Post {
     }
     this.U.tScene.value = this.rtScene.texture;
     this.U.tBloom.value = prev.texture;
+    if (pw <= 1) { this.pass(this.mFinal, null); return; }
+    r.setViewport(0, 0, mw, this.h);
     this.pass(this.mFinal, null);
+    camera.aspect = a0; camera.updateProjectionMatrix();
+    // the feed
+    F.cam.aspect = pw / this.h; F.cam.updateProjectionMatrix();
+    r.setRenderTarget(this.rtFeed);
+    r.render(scene, F.cam);
+    this.mFeed.uniforms.tSrc.value = this.rtFeed.texture;
+    this.mFeed.uniforms.uRes.value.set(pw, this.h);
+    // (no clear: that would wipe the whole screen, main view and all)
+    const ac = r.autoClear; r.autoClear = false;
+    r.setViewport(mw, 0, pw, this.h);
+    this.pass(this.mFeed, null);
+    r.setViewport(0, 0, this.w, this.h);
+    r.autoClear = ac;
   }
 }
+
+/* A military camera screen: white-hot thermal green, scanlines, a rolling
+   bar, grain, a little line tear, dark corners. */
+const FEED = `
+  uniform sampler2D tSrc; uniform float uTime; uniform vec2 uRes; varying vec2 vUv;
+  float rnd(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+  void main() {
+    vec2 uv = vUv;
+    float row = floor(uv.y * uRes.y / 3.0);
+    uv.x += (rnd(vec2(row, floor(uTime * 24.0))) - 0.5) * 0.0025;
+    uv.x += step(0.985, rnd(vec2(floor(uTime * 6.0), 1.0))) * sin(uv.y * 40.0 + uTime * 30.0) * 0.006;
+    vec3 c = texture2D(tSrc, uv).rgb;
+    float l = dot(c / (1.0 + c), vec3(0.3, 0.59, 0.11));
+    l = 1.0 - exp(-l * 5.5);
+    vec3 col = mix(vec3(0.015, 0.06, 0.025), vec3(0.78, 1.0, 0.72), l);
+    col *= 0.82 + 0.18 * sin(vUv.y * uRes.y * 2.1);
+    col *= 1.0 + 0.06 * smoothstep(0.0, 0.08, 0.08 - abs(fract(vUv.y * 0.6 - uTime * 0.12) - 0.5));
+    col += (rnd(vUv * uRes + fract(uTime) * 91.0) - 0.5) * 0.09;
+    vec2 q = (vUv - 0.5) * vec2(1.15, 1.0);
+    col *= smoothstep(0.95, 0.25, length(q));
+    col = mix(col, vec3(0.55, 0.95, 0.55), step(vUv.x * uRes.x, 2.0));
+    gl_FragColor = vec4(pow(max(col, 0.0), vec3(1.0 / 2.2)), 1.0);
+  }`;
 
 const FINAL = `
   uniform sampler2D tScene; uniform sampler2D tBloom;

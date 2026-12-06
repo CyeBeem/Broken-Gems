@@ -23,7 +23,7 @@ import { Vfx } from "./vfx.js";
 import { CITY, SCORE, UNITS, AIR_ROLES, MAX_STARS, starHeat } from "./config.js";
 import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
-import { clamp, wrapAngle } from "./util.js";
+import { clamp, wrapAngle, damp } from "./util.js";
 import { DEFAULT_PAINT, PAINTS, clash, nearestFree, validPaint } from "./paint.js";
 
 const $ = id => document.getElementById(id);
@@ -67,7 +67,7 @@ export class MP {
     this.look = { yaw: 0, pitch: 0, idle: 9 };
     this.bindMouse();
     this.startTicker();
-    addEventListener("pagehide", () => { if (this.role === "host" && this.room) navigator.sendBeacon && navigator.sendBeacon(Lobbies.closeUrl, JSON.stringify({ id: this.room.id, token: this.token })); });
+    addEventListener("pagehide", () => { if (this.role === "host" && this.room && !this.offline) navigator.sendBeacon && navigator.sendBeacon(Lobbies.closeUrl, JSON.stringify({ id: this.room.id, token: this.token })); });
   }
 
   /* ── what main.js asks ──────────────────────────────────────────────── */
@@ -101,6 +101,7 @@ export class MP {
       if (this.game.myTeam !== "police" || this.copState !== "drive") return;
       if (e.button === 0) { this.tapQ = true; this.mouseQ = true; }
       if (e.button === 2) this.tapE = true;
+      if (e.button === 1) this.tapX = true;
     });
     addEventListener("mouseup", e => { if (e.button === 0) this.mouseQ = false; });
     addEventListener("contextmenu", e => { if (this.mouseLooks()) e.preventDefault(); });
@@ -162,6 +163,33 @@ export class MP {
     this.syncTicker();
     this.ui.openLobby();
   }
+  /* Solo, as the police: me and the AI squad after one AI getaway driver
+     that's properly good. No lobby, no network -- the room only lives here.
+     cops: "sandbox" (every vehicle) or "unlock" (earned with the wanted level). */
+  solo(cops) {
+    if (this.role) this.cleanup();
+    const paint = this.myPaint;
+    const R = { name: "SOLO", pub: false, showCode: false, solo: true,
+      settings: { win: "lps", revives: false, timer: 8, cops: copsSetting(cops) },
+      aiSquad: true, leader: "host", players: [{ id: "host", name: this.myName, team: "police", slot: 0, ping: 0, want: paint, paint, rAt: 0 }], bots: [], phase: "lobby", max: 1 };
+    this.room = R; this.offline = true; this.token = null;
+    this.role = "host"; this.myId = "host"; this.G.mp = this;
+    this.slotSeq = 1; this.botSeq = 1; this.rSeq = 1;
+    this.net = { peers: new Map(), send() {}, broadcast() {}, broadcastBin() {}, kick() {}, stop() {} };
+    this.G.police.preload(99);
+    this.syncTicker();
+    this.addBot();
+    R.bots[0].pro = true;
+    this.startRound();
+  }
+  /* Solo: the same again. */
+  soloAgain() {
+    const R = this.room; if (!R || !this.offline) return;
+    clearTimeout(this.backT);
+    if (this.game) this.teardown();
+    R.phase = "lobby";
+    this.startRound();
+  }
   async join(q, onStatus) {
     const J = await Lobbies.join(q);
     this.role = "client"; this.myId = J.peer; this.G.mp = this; this.room = null;
@@ -177,7 +205,7 @@ export class MP {
     if (this.game) this.teardown();
     clearInterval(this.beatT); clearInterval(this.pingT);
     if (this.net) { const n = this.net; this.net = null; try { n.stop(); } catch (e) {} }
-    this.role = null; this.room = null; this.myId = null; this.G.mp = null;
+    this.role = null; this.room = null; this.myId = null; this.G.mp = null; this.offline = false;
     this.syncTicker();
   }
   leave(msg) {
@@ -191,7 +219,7 @@ export class MP {
     return { host: this.myName, n: R.players.length, max: MAX_HUMANS, ai: R.aiSquad ? 1 : 0, win: R.settings.win, rev: R.settings.revives ? 1 : 0,
       timer: R.settings.timer, phase: R.phase, bots: R.bots.length, sb: R.settings.cops === "sandbox" ? 1 : 0 };
   }
-  beat() { const R = this.room; if (this.role === "host" && R) Lobbies.beat(R.id, this.token, R.name, R.pub, this.infoFor(R)).catch(() => {}); }
+  beat() { const R = this.room; if (this.role === "host" && R && !this.offline) Lobbies.beat(R.id, this.token, R.name, R.pub, this.infoFor(R)).catch(() => {}); }
   pingAll() { if (this.net && this.role === "host") for (const p of this.net.peers.values()) if (p.open) p.send({ t: "ping", k: performance.now() }); }
   publicRoom() {
     const R = this.room;
@@ -427,7 +455,7 @@ export class MP {
     let k = 0;
     for (const p of [...racers, ...R.bots]) { spawns[p.id] = { x: base.x + (k % 2 ? 3.2 : -3.2), z: base.z - Math.floor(k / 2) * 11, yaw: 0 }; k++; }
     const roster = R.players.map(p => ({ id: p.id, name: p.name, team: p.team, slot: p.slot, nid: NID_PLAYER + p.slot, paint: p.paint ?? DEFAULT_PAINT }));
-    R.bots.forEach((b, n) => roster.push({ id: b.id, name: b.name, team: "racer", slot: 0, nid: NID_BOT + n, paint: b.paint ?? BOT_PAINTS[n % BOT_PAINTS.length], bot: true }));
+    R.bots.forEach((b, n) => roster.push({ id: b.id, name: b.name, team: "racer", slot: 0, nid: NID_BOT + n, paint: b.paint ?? BOT_PAINTS[n % BOT_PAINTS.length], bot: true, pro: !!b.pro }));
     const r = { roster, spawns, settings: { ...R.settings }, aiSquad: R.aiSquad, head: HEAD, base };
     R.phase = "game";
     this.lastStart = r;
@@ -488,6 +516,7 @@ export class MP {
     if (this.role === "host") for (const E of g.roster.values()) if (E.bot) {
       const s = r.spawns[E.id] || sp;
       const B = { E, bot: new Bot(E.id, E.name, s.x, s.z, s.yaw), view: null, eff: {}, touchers: new Set(), immune: 0, popped: new Set() };
+      if (E.pro) B.bot.makePro();
       this.bots.push(B); this.makeView(B, E.paint);
     }
     // screens
@@ -511,6 +540,7 @@ export class MP {
     this.destroyPreview();
     this.pilot = null; this.deadUnit = null; this.copState = null;
     this.unlockMouse(); this.mouseQ = false;
+    K.post.feed = null; K.post.mw = 0; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); if (this.spy) { this.spy.k = 0; this.spy.ready = false; } $("feedHud").classList.remove("on");
     P_.clear(); P_.net = null; P_.targetsFn = null; P_.whereFn = P_.ownsFn = P_.meFn = null; P_.noBuildingDamage = false;
     for (const C of this.cars.values()) this.dropView(C);
     for (const B of this.bots) this.dropView(B);
@@ -694,7 +724,7 @@ export class MP {
     this.showResults(res);
     this.sendRoom(); this.beat();
     clearTimeout(this.backT);
-    this.backT = setTimeout(() => this.backToLobby(), 20000);
+    if (!this.offline) this.backT = setTimeout(() => this.backToLobby(), 20000);
   }
   showResults(res) {
     const myTeam = this.game ? this.game.myTeam : "spec", meStatus = this.game && this.game.me ? this.game.me.status : 0;
@@ -747,7 +777,7 @@ export class MP {
     if (id === this.myId) { if (E.status !== s) this.myStatus(s); }
     else E.status = s;
     const B = this.bots.find(b => b.E === E);
-    if (B && s === ST.FREE) { B.bot.stalled = 0; B.bot.bust = 0; B.bot.hp = 60; B.immune = 3; }
+    if (B && s === ST.FREE) { B.bot.stalled = 0; B.bot.bust = 0; B.bot.hp = B.bot.maxHp * 0.6; B.immune = 3; }
     if (B && s === ST.OUT && B.view) B.view.group.visible = false;
     if (this.role === "host") this.emit("st", { id, s });
   }
@@ -1222,8 +1252,8 @@ export class MP {
     if (pl && !pl.dead && (this.copState === "drive" || this.copState === "reset")) {
       const inp = this.K.input, off = this.menuOpen;
       const I = off ? { tapQ: false, tapE: false, holdQ: false, steer: 0, throttle: 0, brake: 0, boost: false, space: false, slow: false }
-        : { tapQ: !!this.tapQ, tapE: !!this.tapE, holdQ: inp.has("KeyQ") || !!this.mouseQ, steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space"), slow: inp.has("KeyC") };
-      this.tapQ = this.tapE = false;
+        : { tapQ: !!this.tapQ, tapE: !!this.tapE, tapX: !!this.tapX, holdQ: inp.has("KeyQ") || !!this.mouseQ, steer: inp.steer, throttle: inp.throttle, brake: inp.brake, boost: inp.boost, space: inp.has("Space"), slow: inp.has("KeyC") };
+      this.tapQ = this.tapE = this.tapX = false;
       this.prePos = { x: pl.s.x, y: pl.s.y, z: pl.s.z };
       this.ensureCity(pl.s.x, pl.s.z);
       pl.step(dt, I);
@@ -1442,7 +1472,7 @@ export class MP {
     if (this.role === "host") {
       for (const B of this.bots) {
         const b = B.bot;
-        list.push(this.recCar(b.car, B.E.nid, B.E.paint, B.E.status, { flags: (b.ctl.boost ? F.BOOST : 0) | (b.ctl.rocket ? F.ROCKET : 0), tracked: B.eff.track > 0, hp: b.hp / 100, bust: b.bust }));
+        list.push(this.recCar(b.car, B.E.nid, B.E.paint, B.E.status, { flags: (b.ctl.boost ? F.BOOST : 0) | (b.ctl.rocket ? F.ROCKET : 0), tracked: B.eff.track > 0, hp: b.hp / b.maxHp, bust: b.bust }));
       }
       // the AI units nearest a getaway car first
       const free = [...this.ctxs.values()].map(C => C.p);
@@ -1737,6 +1767,7 @@ export class MP {
       if (input.warp) this.tapQ = true;
       if (input.rewind) this.tapE = true;
       if (T.has("KeyR")) this.startReset();
+      if (T.has("KeyF")) this.tapX = true;
     }
     if (this.watching()) {
       if (T.has("KeyA") || T.has("ArrowLeft")) this.specIdx--;
@@ -1846,6 +1877,7 @@ export class MP {
     this.vfxs.update(dt);
     this.drawTags();
     this.drawLock();
+    this.feedStep(dt);
     this.drawMap();
     this.topBar();
   }
@@ -1856,6 +1888,51 @@ export class MP {
     if (g.timer) { tm.textContent = fmtT(g.left); tm.classList.toggle("low", g.left < 30); }
     else { tm.textContent = fmtT(g.t); tm.classList.remove("low"); }
     $("mpFree").textContent = `${free} / ${racers.length} FREE`;
+  }
+  /* Deployed and locked on to a car a long way off: half the screen becomes
+     a spotter's feed -- a camera on a helicopter chasing that car, through a
+     military screen -- so you can see what you're shooting at. */
+  feedStep(dt) {
+    const pl = this.pilot, S = pl && !pl.dead && pl.seek, K = this.K, hud = $("feedHud");
+    const T = S && S.t >= S.need && !S.lost && document.body.classList.contains("map-on") && this.racerList().find(r => r.nid === S.nid);
+    const d = T ? Math.hypot(T.x - pl.s.x, T.z - pl.s.z) : 0;
+    const want = T && pl.deployed && d > 120 ? 1 : 0;
+    const F = this.spy || (this.spy = { cam: new THREE.PerspectiveCamera(34, 1, 0.5, 1700), k: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), t: 0, hd: 0 });
+    if (!(dt > 0)) dt = 0;
+    F.k = damp(F.k, want, want ? 2.4 : 4, dt);
+    if (!(F.k >= 0)) F.k = 0;
+    if (!want && F.k < 0.004 || !F.T && !T) { F.k = 0; F.T = null; F.ready = false; K.post.feed = null; K.post.mw = 0; document.body.style.removeProperty("--mainW"); document.body.style.removeProperty("--feedW"); hud.classList.remove("on"); return; }
+    if (T) { F.T = T; F.d = d; }
+    const tg = F.T;
+    this.ensureCity(tg.x, tg.z);
+    F.t += dt;
+    const sp = Math.hypot(tg.vx || 0, tg.vz || 0);
+    if (sp > 3) F.hd += wrapAngle(Math.atan2(tg.vx, tg.vz) - F.hd) * (1 - Math.exp(-1.2 * dt));
+    // a helicopter hanging back and up, drifting round a little
+    const a = F.hd + Math.PI + Math.sin(F.t * 0.13) * 0.55, R = 62, H = 52 + Math.sin(F.t * 0.37) * 4;
+    const wx = tg.x + Math.sin(a) * R, wy = (tg.y || 0) + H, wz = tg.z + Math.cos(a) * R;
+    const lx = tg.x + (tg.vx || 0) * 0.35, ly = (tg.y || 0) + 0.8, lz = tg.z + (tg.vz || 0) * 0.35;
+    if (!F.ready) { F.pos.set(wx, wy, wz); F.look.set(lx, ly, lz); F.ready = true; }
+    const kp = 1 - Math.exp(-1.6 * dt), kl = 1 - Math.exp(-7 * dt);
+    F.pos.x += (wx - F.pos.x) * kp; F.pos.y += (wy - F.pos.y) * kp; F.pos.z += (wz - F.pos.z) * kp;
+    F.look.x += (lx - F.look.x) * kl; F.look.y += (ly - F.look.y) * kl; F.look.z += (lz - F.look.z) * kl;
+    // a hand-held sway, as if the gimbal's working to hold it
+    const t = F.t;
+    F.cam.position.set(F.pos.x + Math.sin(t * 1.1) * 0.5, F.pos.y + Math.sin(t * 1.7 + 1) * 0.35, F.pos.z + Math.sin(t * 0.9 + 2) * 0.5);
+    F.cam.lookAt(F.look);
+    F.cam.rotateZ(Math.sin(t * 0.45) * 0.025);
+    K.post.feed = F;
+    // the HUD moves over with the main view
+    document.body.style.setProperty("--mainW", (K.post.mw || innerWidth) + "px");
+    document.body.style.setProperty("--feedW", Math.max(0, innerWidth - (K.post.mw || innerWidth)) + "px");
+    // the readout over it
+    const ek = F.k * F.k * (3 - 2 * F.k);
+    hud.classList.add("on");
+    hud.style.width = (50 * ek).toFixed(2) + "%";
+    const txt = `${tg.name} · ${Math.round(F.d || 0)} M${S && S.borrowed ? " · VIA SPOTTER" : ""}`;
+    if (hud.dataset.t !== txt) { hud.dataset.t = txt; $("fhName").textContent = txt; }
+    const now = new Date(), clock = now.toISOString().slice(11, 19);
+    if (hud.dataset.c !== clock) { hud.dataset.c = clock; $("fhInfo").textContent = `ALT ${Math.round(F.pos.y)} M · ZOOM 2.4X · ${clock}Z`; }
   }
   /* The seeker's box on the car being locked: wide and flashing while it
      builds, closing in, solid red when locked. */
@@ -1868,7 +1945,7 @@ export class MP {
     v3.set(T.x, (T.y || 0) + 0.8, T.z).project(cam);
     // off screen (a lock through a spotter is usually somewhere you can't
     // see): held at the edge, on the side the car is
-    const W = innerWidth, H = innerHeight, back = v3.z > 1;
+    const W = this.K.post.mw || innerWidth, H = innerHeight, back = v3.z > 1;
     let nx = back ? -v3.x : v3.x, ny = back ? -v3.y : v3.y;
     const out = back || Math.abs(nx) > 0.92 || Math.abs(ny) > 0.86;
     if (out) { const m = Math.max(Math.abs(nx) / 0.92, Math.abs(ny) / 0.86, 1e-3); nx /= m; ny /= m; }
@@ -1884,7 +1961,7 @@ export class MP {
     if (el.lastChild.textContent !== lab) el.lastChild.textContent = lab;
   }
   drawTags() {
-    const g = this.game, cam = this.K.cam.cam, W = innerWidth, H = innerHeight, box = $("tags");
+    const g = this.game, cam = this.K.cam.cam, W = this.K.post.mw || innerWidth, H = innerHeight, box = $("tags");
     const seen = new Set(), placed = [];
     const iAmCop = g.myTeam === "police", spec = this.spectating();
     const show = (key, name, team, x, y, z, o) => {
@@ -1922,7 +1999,7 @@ export class MP {
       if (E.team === "racer") {
         if (E.status === ST.OUT) continue;
         let s, tracked = false, hp = 1;
-        if (E.bot) { const B = this.bots.find(b => b.E === E); if (B) { s = B.bot.car; tracked = B.eff.track > 0; hp = B.bot.hp / 100; } else { const C = this.cars.get(E.nid); if (C) { s = C.s; tracked = C.tracked; hp = C.hp; } } }
+        if (E.bot) { const B = this.bots.find(b => b.E === E); if (B) { s = B.bot.car; tracked = B.eff.track > 0; hp = B.bot.hp / B.bot.maxHp; } else { const C = this.cars.get(E.nid); if (C) { s = C.s; tracked = C.tracked; hp = C.hp; } } }
         else { const C = this.cars.get(E.nid); if (C) { s = C.s; tracked = C.tracked; hp = C.hp; } }
         if (!s) continue;
         show("c" + E.nid, E.name, "racer", s.x, s.y || 0, s.z, { caught: E.status === ST.CAUGHT, tracked, hp });

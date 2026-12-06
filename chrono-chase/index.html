@@ -71,11 +71,13 @@
   <div id="mpFeed"></div>
   <div id="reticle"><i></i><i></i><i></i><i></i></div>
   <div id="lockBox"><i></i><i></i><i></i><i></i><span></span></div>
+  <div id="feedHud"><div class="fh-top"><i class="rec"></i>SPOTTER FEED · <b id="fhName"></b></div><div class="fh-x"><i></i><i></i><i></i><i></i></div><div class="fh-bot" id="fhInfo"></div></div>
   <div id="copHud">
     <div class="skills" id="copTiles">
       <div class="tile hold" id="cbTile"><kbd>SHIFT</kbd><span class="nm" id="cbName">BOOST</span><i class="bar" id="cbBar"><b></b></i></div>
       <div class="tile" id="cqTile"><kbd>Q</kbd><span class="nm" id="cqName"></span><i class="bar cd"><b></b></i></div>
       <div class="tile pink" id="ceTile"><kbd>E</kbd><span class="nm" id="ceName"></span><i class="bar cd"><b></b></i></div>
+      <div class="tile" id="cxTile" hidden><kbd>F</kbd><span class="nm" id="cxName"></span><i class="bar cd"><b></b></i></div>
       <div class="tile hold" id="crTile"><kbd>R</kbd><span class="nm">RESET</span></div>
     </div>
     <div id="copLock"></div>
@@ -109,6 +111,23 @@
     <div><kbd>SHIFT</kbd><span>SURGE — faster car, slower cops</span></div>
     <div><kbd>SPACE</kbd><span>ROCKET — hold to lift, steer in the air</span></div>
     <div><kbd>ESC</kbd><span>PAUSE</span><kbd>M</kbd><span>MUTE</span></div>
+  </div>
+</section>
+
+<!-- ── play: which side ─────────────────────────────────────────────── -->
+<section class="screen dim" id="playScreen">
+  <div class="panel">
+    <h2>PLAY AS</h2>
+    <nav class="menu">
+      <button id="pkRunner" class="btn primary"><span>RUNNER</span><small>THE GETAWAY · EVERY COP IN THE CITY AFTER YOU</small></button>
+      <button id="pkCop" class="btn"><span>COP</span><small>YOU AND THE SQUAD · AFTER ONE VERY GOOD DRIVER</small></button>
+    </nav>
+    <div id="copOpts" hidden>
+      <div class="note">COP VEHICLES</div>
+      <div class="seg" id="copMode"><button type="button" data-v="sandbox"><b>SANDBOX · ALL UNLOCKED</b></button><button type="button" data-v="unlock"><b>REGULAR · EARN WITH ★</b></button></div>
+      <button id="btnCopGo" class="btn primary"><span>START THE CHASE</span></button>
+    </div>
+    <button id="btnPlayBack" class="btn ghost"><span>BACK</span></button>
   </div>
 </section>
 

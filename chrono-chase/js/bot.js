@@ -14,7 +14,13 @@
      rewind       a cop about to ram, or the arrest meter filling: back a
                   second, and the cop goes past
      warp         boxed in for real: Time Warp out down the road
-     surge        sometimes, with a cop on the bumper -- not every time */
+     surge        sometimes, with a cop on the bumper -- not every time
+
+   A pro (solo, when you're the police) is the real thing: it routes away
+   from cops further down every road, swerves out of the lane of a cop
+   coming at it, corners harder, keeps energy back for an escape and uses it
+   the moment it's boxed, and its car takes more and mends faster. The AI
+   squad alone won't get it -- it takes you. */
 
 import { CITY, CAR, SKILLS } from "./config.js";
 import { newCarState, stepCar, predict, copyCar } from "./player.js";
@@ -29,7 +35,8 @@ export class Bot {
     this.id = id; this.name = name;
     this.car = newCarState(x, z, yaw);
     this.energy = 100; this.warpCd = 0; this.since = 9;
-    this.hp = CAR.hp; this.stalled = 0; this.bust = 0;
+    this.maxHp = CAR.hp; this.hp = CAR.hp; this.stalled = 0; this.bust = 0;
+    this.pro = false;
     this.dir = this.pickAxis(yaw);
     this.next = null; this.stuckT = 0; this.revT = 0;
     this.ctl = { steer: 0, throttle: 1, brake: 0, boost: false, rocket: false };
@@ -43,6 +50,7 @@ export class Bot {
     this.surge = 0; this.mood = 0;            // a decision about the cop behind, held a moment
     this.blocked = false;                     // zapped / EMP'd: no rocket, no boost
   }
+  makePro() { this.pro = true; this.maxHp = CAR.hp * 1.6; this.hp = this.maxHp; }
   pickAxis(yaw) {
     let best = 0, bd = 9;
     DIRS.forEach((d, k) => { const a = Math.abs(wrapAngle(Math.atan2(d[0], d[1]) - yaw)); if (a < bd) { bd = a; best = k; } });
@@ -64,9 +72,17 @@ export class Bot {
       if (city.walls(J.x + ox * 20, J.z + oz * 20, 2).length) continue;
       let near = 400;
       for (const u of cops) near = Math.min(near, Math.hypot(u.x - Q.x, u.z - Q.z));
+      if (this.pro) {
+        // the whole road, not one point on it: a cop anywhere down it, or at the junction itself, counts
+        for (const u of cops) {
+          if (u.wreck) continue;
+          for (const s of [25, 60, 110]) near = Math.min(near, Math.hypot(u.x - (J.x + ox * s), u.z - (J.z + oz * s)) + s * 0.25);
+          near = Math.min(near, Math.hypot(u.x - J.x, u.z - J.z) * 0.8);
+        }
+      }
       // a ramp down that road is worth a detour
       const ramp = this.rampOn(city, J.x, J.z, k, 10, 90) ? 30 : 0;
-      const score = near + ramp + Math.random() * 25 + (turn === 0 ? 8 : 0);
+      const score = near + ramp + Math.random() * (this.pro ? 6 : 25) + (turn === 0 ? 8 : 0);
       if (!best || score > best.score) best = { score, k };
     }
     this.next = { J, k: best ? best.k : this.dir };
@@ -128,7 +144,16 @@ export class Bot {
       if (along < -8) this.ramp = null;
     }
     // aim: down the current road's centre line, or round the corner, or onto the ramp
-    const lane = 3;
+    let lane = 3;
+    if (this.pro) {
+      for (const u of cops) {
+        if (u.wreck || AIRBORNE.has(u.role)) continue;
+        // where it is across the road, against where our lane is
+        const along = (u.x - c.x) * dx + (u.z - c.z) * dz;
+        const lat = dx ? u.z - city.roadLine(c.z) : u.x - city.roadLine(c.x), mine = dx ? dx * lane : -dz * lane;
+        if (along > 4 && along < 48 && Math.abs(lat - mine) < 3.2) { lane = -lane; break; }
+      }
+    }
     let ax, az;
     if (turning && dJ < 22 && !air) { ax = J.x + ox * 18 - oz * lane; az = J.z + oz * 18 + ox * lane; }
     else {
@@ -141,7 +166,8 @@ export class Bot {
     const want = Math.atan2(ax - c.x, az - c.z), err = wrapAngle(want - c.yaw);
     ctl.steer = clamp(err * (this.ramp ? 3 : 2.2), -1, 1);
     let target = CAR.maxSpeed;
-    if (turning) { const brakeD = Math.max(0, (sp * sp - 18 * 18) / (2 * 22)) + 8; if (dJ < brakeD) target = 18; }
+    const vc = this.pro ? 23 : 18, dec = this.pro ? 27 : 22;
+    if (turning) { const brakeD = Math.max(0, (sp * sp - vc * vc) / (2 * dec)) + (this.pro ? 5 : 8); if (dJ < brakeD) target = vc; }
     if (Math.abs(err) > 1.2) target = Math.min(target, 12);
     ctl.throttle = sp < target ? 1 : 0;
     ctl.brake = sp > target + 4 ? 1 : 0;
@@ -167,7 +193,7 @@ export class Bot {
     if (behind && this.mood <= 0) {
       this.mood = 2.5 + Math.random() * 2;
       const r = Math.random();
-      this.surge = r < 0.35 ? 1.8 : 0;                                                       // sometimes floor it
+      this.surge = this.pro ? (this.energy > SKILLS.warpCost + 20 ? 2.2 : 0) : r < 0.35 ? 1.8 : 0;                                                       // sometimes floor it
       if (r > 0.65 && !turning && dJ > 60 && canFly && !air && this.energy > 45) this.startFly(1.1, "shake");   // sometimes take to the air
     }
     if (this.surge > 0) { this.surge -= dt; boost = true; }
@@ -183,7 +209,7 @@ export class Bot {
     this.joyT -= dt;
     if (this.joyT <= 0) {
       this.joyT = dJ > 50 && !turning ? 6 + Math.random() * 8 : 1;
-      if (!air && !turning && dJ > 50 && sp > 25 && canFly && this.energy > 50 && !this.ramp) this.startFly(0.9 + Math.random() * 0.6, "fun");
+      if (!air && !turning && dJ > 50 && sp > 25 && canFly && this.energy > (this.pro ? 85 : 50) && !this.ramp) this.startFly(0.9 + Math.random() * 0.6, "fun");
     }
     // flying: burn, then glide on down the road
     if (this.fly) {
@@ -200,7 +226,7 @@ export class Bot {
     ctl.rocket = rocket;
     if (ctl.boost) { this.energy -= SKILLS.shiftCostPerSec * dt; this.since = 0; }
     if (ctl.rocket) { this.energy -= SKILLS.rocketCostPerSec * dt; this.since = 0; }
-    if (!ctl.boost && !ctl.rocket && this.since > 2) this.energy = Math.min(100, this.energy + SKILLS.regenPerSec * dt);
+    if (!ctl.boost && !ctl.rocket && this.since > (this.pro ? 1 : 2)) this.energy = Math.min(100, this.energy + SKILLS.regenPerSec * (this.pro ? 1.7 : 1) * dt);
     this.energy = Math.max(0, this.energy);
     return ctl;
   }
@@ -209,7 +235,7 @@ export class Bot {
      time, rewind out of it). */
   maybeWarp(city) {
     this.warpCd -= 1 / 60;
-    if (this.bust < 0.45 || this.warpCd > 0 || this.energy < SKILLS.warpCost || this.blocked) return null;
+    if (this.bust < (this.pro ? 0.22 : 0.45) || this.warpCd > 0 || this.energy < SKILLS.warpCost || this.blocked || this.stalled > 0) return null;
     if (Math.random() < 0.5) { const r = this.rewind(); if (r) return r; }
     const c = this.car, [dx, dz] = DIRS[this.dir];
     const fx = Math.sin(c.yaw), fz = Math.cos(c.yaw);
@@ -220,7 +246,7 @@ export class Bot {
     }
     const from = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
     Object.assign(c, s);
-    this.energy -= SKILLS.warpCost; this.warpCd = 5; this.bust = Math.max(0, this.bust - 0.4);
+    this.energy -= SKILLS.warpCost; this.warpCd = this.pro ? 3 : 5; this.bust = Math.max(0, this.bust - 0.4);
     return { from, to: { x: c.x, y: c.y, z: c.z, yaw: c.yaw }, fx, fz };
   }
   /* A cop coming in hard -- from the side or head on, about to hit: rewind a
@@ -237,7 +263,7 @@ export class Bot {
       if (d > 16 || d < 2) continue;
       // the cop itself has to be coming at us (driving into a parked one is a hop, not a rewind)
       const own = (u.vx * ex + u.vz * ez) / d, close = ((u.vx - c.vx) * ex + (u.vz - c.vz) * ez) / d;
-      if (own > 10 && close > 14 && d < close * 1.2) threat = true;       // under ~1.2 s from contact
+      if (own > (this.pro ? 7 : 10) && close > (this.pro ? 10 : 14) && d < close * 1.2) threat = true;       // under ~1.2 s from contact
     }
     return threat ? this.rewind() : null;
   }
@@ -249,7 +275,7 @@ export class Bot {
     const c = this.car, from = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
     Object.assign(c, copyCar(h.s));
     this.hist = this.hist.filter(e => e.t <= h.t);
-    this.energy -= SKILLS.rewindCost; this.rewCd = 6; this.warpCd = Math.max(this.warpCd, 2);
+    this.energy -= SKILLS.rewindCost; this.rewCd = this.pro ? 3.5 : 6; this.warpCd = Math.max(this.warpCd, 2);
     this.bust = Math.max(0, this.bust - 0.4);
     this.next = null; this.fly = null; this.ramp = null; this.dir = this.pickAxis(c.yaw);
     return { from, to: { x: c.x, y: c.y, z: c.z, yaw: c.yaw }, rewind: true };
@@ -259,8 +285,8 @@ export class Bot {
     const hit = stepCar(this.car, ctl, dt, city);
     if (hit > 12) this.damage((hit - 12) * 1.1);
     // stalled, then back on half a hull that repairs over a dozen seconds
-    if (this.stalled > 0) { this.stalled -= dt; if (this.stalled <= 0) { this.hp = CAR.hp * 0.5; this.recovering = true; } }
-    else if (this.recovering) { this.hp = Math.min(CAR.hp, this.hp + 4 * dt); if (this.hp >= CAR.hp) this.recovering = false; }
+    if (this.stalled > 0) { this.stalled -= dt; if (this.stalled <= 0) { this.hp = this.maxHp * 0.5; this.recovering = true; } }
+    else if (this.recovering) { this.hp = Math.min(this.maxHp, this.hp + (this.pro ? 9 : 4) * dt); if (this.hp >= this.maxHp) this.recovering = false; }
     this.score += Math.hypot(this.car.vx, this.car.vz) * dt * 0.04;
     // the last second and a bit, for a rewind
     this.histT += dt;
@@ -271,6 +297,6 @@ export class Bot {
   damage(n) {
     if (this.stalled > 0) return;
     this.hp = Math.max(0, this.hp - n * 0.5);
-    if (this.hp <= 0) { this.stalled = 10; this.recovering = false; }
+    if (this.hp <= 0) { this.stalled = this.pro ? 4 : 10; this.recovering = false; }
   }
 }

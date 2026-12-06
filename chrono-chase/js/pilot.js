@@ -54,11 +54,14 @@ export const VEH = {
   attackheli:   { cls: "air",  q: "rockets",    e: "searchlight", blurb: "Lock on, then two homing missiles off the pods." },
   drone:        { cls: "drone", q: "taser",     e: "emp",        blurb: "Tiny, quick, low. Zaps cars and drains their energy." },
   jet:          { cls: "jet",  q: "strafe",     e: "bombs",      blurb: "Fastest thing in the sky. Strafing runs; lock on for a missile, or lay a bomb stick." },
-  gunship:      { cls: "gunship", q: "gun105",  e: "gun25",      blurb: "Circles high above. You look straight down the barrels." },
+  gunship:      { cls: "gunship", q: "gun105",  e: "gun25", x: "heatSeeker",      blurb: "Circles high above. You look straight down the barrels." },
   hovercruiser: { cls: "hover", q: "hoverDash", e: "nitro",      blurb: "No tyres to burst. Slides everywhere, dodges sideways." },
   hovertank:    { cls: "hover", q: "maingun",   e: "hoverDash",  blurb: "A main gun on a cushion of air." },
   chrono:       { cls: "car",  q: "warp",       e: "snare",      blurb: "Steps through time to where they'll be. Slows their clock." }
 };
+
+/* How long a machine gun can hold fire before it overheats (seconds). */
+export const GUN_HEAT = 5;
 
 /* Vehicles whose job is to get in front of the car: they drop things
    behind themselves, or are the wall it hits. */
@@ -84,8 +87,8 @@ export const ABIL = {
   roadblock:   { name: "ROADBLOCK", cd: 24, desc: "Lay a roadblock across the street" },
   stealth:     { name: "STEALTH", cd: 14, desc: "Eight seconds unseen" },
   hop:         { name: "HOP", cd: 3.5, desc: "Jump" },
-  mg:          { name: "MACHINE GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot, then it keeps firing there until you press again" },
-  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot, then it keeps firing there until you press again" },
+  mg:          { name: "MACHINE GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot: fires there till you press again, up to 5 s before it overheats" },
+  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot: fires there till you press again, up to 5 s before it overheats" },
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 700, los: true, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 700, los: true, desc: "One heavy shell, telegraphed" },
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Locked on: two homing missiles. No lock: they fire straight ahead" },
@@ -95,6 +98,7 @@ export const ABIL = {
   strafe:      { name: "GUNS", cd: 0, hold: true, desc: "Hold: cannon down the nose line" },
   bombs:       { name: "MISSILE", cd: 8, range: 320, desc: "Locked on: a homing missile. No lock: six bombs on your path" },
   gun105:      { name: "105 MM", cd: 3.5, desc: "Heavy shell on the reticle" },
+  heatSeeker:  { name: "HEAT SEEKER", cd: 16, range: 520, desc: "Finds a car in sight and sends a fast homing missile after it" },
   gun25:       { name: "25 MM", cd: 0.9, desc: "Burst on the reticle" },
   hoverDash:   { name: "SIDE DASH", cd: 3, desc: "Dash the way you're steering" },
   warp:        { name: "TIME WARP", cd: 9, range: 170, desc: "Appear behind the locked car" },
@@ -157,7 +161,7 @@ export class Pilot {
   constructor(type, M) {
     this.type = type; this.M = M; this.def = UNITS[type]; this.v = VEH[type]; this.cls = this.v.cls;
     this.q = ABIL[this.v.q]; this.e = ABIL[this.v.e];
-    this.cd = { q: 0, e: 0 };
+    this.cd = { q: 0, e: 0, x: 0 };
     this.energy = 100; this.sinceBoost = 9;
     this.hp = this.def.hp; this.maxHp = this.def.hp;
     this.fx = {};               // running effects: name -> seconds left
@@ -192,6 +196,7 @@ export class Pilot {
     for (const k in this.fx) { this.fx[k] -= dt; if (this.fx[k] <= 0) { delete this.fx[k]; this.endFx(k); } }
     this.cd.q = Math.max(0, this.cd.q - dt * this.reloadMul("q"));
     this.cd.e = Math.max(0, this.cd.e - dt * this.reloadMul("e"));
+    this.cd.x = Math.max(0, this.cd.x - dt);
     // siren boost energy
     this.sinceBoost += dt;
     if (this.sinceBoost > 1.5) this.energy = Math.min(100, this.energy + 14 * dt);
@@ -202,6 +207,7 @@ export class Pilot {
     if (this.gunOn) this.gunStep(dt);
     if (I.tapQ) this.use("q");
     if (I.tapE) this.use("e");
+    if (I.tapX && this.v.x) this.use("x");
     if (this.q.hold) this.holdFire(dt, I.holdQ);
     switch (this.cls) {
       case "air": case "drone": this.flyStep(dt, I); break;
@@ -214,6 +220,9 @@ export class Pilot {
   /* A machine gun holding fire on the spot it was put on. */
   gunStep(dt) {
     const g = this.gunOn, u = this.u, P = this.M.police, chain = g.id === "chaingun";
+    // five seconds of fire, then the barrel's cooked: a long wait
+    g.t = (g.t || 0) + dt;
+    if (g.t >= GUN_HEAT) { this.gunOn = null; this.cd[g.k] = 7; this.M.say("OVERHEATED", "bad"); this.M.audio.beep && this.M.audio.beep(300, 0.3, 0.35); return; }
     g.acc += dt * (chain ? 11 : 8);
     for (; g.acc >= 1; g.acc--) P.bullet(u, g.x + (Math.random() - 0.5) * 1.8, g.y, g.z + (Math.random() - 0.5) * 1.8, chain ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
     if ((g.snd -= dt) <= 0) { g.snd = 0.45; this.M.audio.gunBurst && this.M.audio.gunBurst(u.x, u.z, chain ? 5 : 4); }
@@ -667,6 +676,21 @@ export class Pilot {
         if (!need(A.range)) return false;
         const d = Math.hypot(L.x - s.x, L.z - s.z), lead = 1.0 + d / 120;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 1.0, (x, z) => P.cannon(u, x, z, 34, 6), 6);
+        return true;
+      }
+      case "heatSeeker": {
+        // looks for a hot engine it can see -- the one nearest where you're
+        // looking -- and, if it finds one, sends a fast seeker after it
+        const aim = this.aim || this.gc || s;
+        let best = null, bs = 1e9;
+        for (const T of M.racersNear ? M.racersNear(s.x, s.z, A.range) : []) {
+          if (!sight(M.city, s.x, s.y - 2, s.z, T.x, (T.y || 0) + 0.8, T.z)) continue;
+          const sc = Math.hypot(T.x - aim.x, T.z - aim.z);
+          if (sc < bs) { bs = sc; best = T; }
+        }
+        if (!best) { this.denyWhy = "NO HEAT SIGNATURE IN SIGHT"; return false; }
+        P.missile(u, best.nid, 34, best, { mul: 1.55, min: 62, fuel: 8, turn: 2.1, v: 70 });
+        M.say("HEAT SEEKER AWAY · " + best.name, "trick");
         return true;
       }
       case "rockets": {
