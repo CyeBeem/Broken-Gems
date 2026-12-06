@@ -80,8 +80,8 @@ export const ABIL = {
   roadblock:   { name: "ROADBLOCK", cd: 24, desc: "Lay a roadblock across the street" },
   stealth:     { name: "STEALTH", cd: 14, desc: "Eight seconds unseen" },
   hop:         { name: "HOP", cd: 3.5, desc: "Jump" },
-  mg:          { name: "MACHINE GUN", cd: 2.6, range: 90, desc: "Burst at the locked car" },
-  chaingun:    { name: "CHAIN GUN", cd: 3.2, range: 95, desc: "Long burst at the locked car" },
+  mg:          { name: "MACHINE GUN", cd: 1.2, range: 140, desc: "Mark a spot, then it keeps firing there until you press again" },
+  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 150, desc: "Mark a spot, then it keeps firing there until you press again" },
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 100, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 120, desc: "One heavy shell, telegraphed" },
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Lock on, then two homing missiles" },
@@ -178,12 +178,12 @@ export class Pilot {
     this.sync(0);
     return true;
   }
-  destroy() { this.lockSend(0, 0); if (this.u && !this.u.gone) this.M.police.despawn(this.u); this.u = null; }
+  destroy() { this.gunOn = null; this.lockSend(0, 0); if (this.u && !this.u.gone) this.M.police.despawn(this.u); this.u = null; }
 
   /* ── per fixed step ───────────────────────────────────────────────────── */
   step(dt, I) {
     if (this.timers.length) this.timers = this.timers.filter(T => (T.t -= dt) > 0 || (T.fn(), false));
-    if (this.dead || !this.u) { this.lockSend(0, 0); return; }
+    if (this.dead || !this.u) { this.gunOn = null; this.lockSend(0, 0); return; }
     this.steerNow = I.steer;
     for (const k in this.fx) { this.fx[k] -= dt; if (this.fx[k] <= 0) { delete this.fx[k]; this.endFx(k); } }
     this.cd.q = Math.max(0, this.cd.q - dt * this.reloadMul("q"));
@@ -194,6 +194,7 @@ export class Pilot {
     this.lock = this.findLock();
     if (this.lockNeed) { this.seekStep(dt); const S = this.seek; this.lockSend(S ? (S.t >= S.need ? 2 : 1) : 0, S ? S.nid : 0); }
     // abilities
+    if (this.gunOn) this.gunStep(dt);
     if (I.tapQ) this.use("q");
     if (I.tapE) this.use("e");
     if (this.q.hold) this.holdFire(dt, I.holdQ);
@@ -204,6 +205,13 @@ export class Pilot {
       default: this.driveStep(dt, I);
     }
     this.sync(dt);
+  }
+  /* A machine gun holding fire on the spot it was put on. */
+  gunStep(dt) {
+    const g = this.gunOn, u = this.u, P = this.M.police, chain = g.id === "chaingun";
+    g.acc += dt * (chain ? 11 : 8);
+    for (; g.acc >= 1; g.acc--) P.bullet(u, g.x + (Math.random() - 0.5) * 1.8, g.y, g.z + (Math.random() - 0.5) * 1.8, chain ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
+    if ((g.snd -= dt) <= 0) { g.snd = 0.45; this.M.audio.gunBurst && this.M.audio.gunBurst(u.x, u.z, chain ? 5 : 4); }
   }
   /* Deployed artillery: its shells home in a little, while the car holds its heading. */
   shellSeek(L, ox, oz) {
@@ -417,6 +425,8 @@ export class Pilot {
   use(k) {
     const id = this.v[k], A = ABIL[id];
     if (A.hold) return;
+    // a gun that's holding fire on a spot: the same key stops it
+    if (this.gunOn && this.gunOn.k === k) { this.gunOn = null; this.cd[k] = 0.6; this.M.say("CEASE FIRE", "trick"); return; }
     if (!this.canUse(k)) { this.M.deny(k); return; }
     const ok = this.run(id, A);
     if (ok === false) { this.M.deny(k, this.denyWhy); return; }
@@ -576,12 +586,12 @@ export class Pilot {
         M.say("ROADBLOCK DOWN", "good"); return true;
       }
       case "mg": case "chaingun": {
+        // the warning line walks out to the spot, then the gun holds fire
+        // on it (gunStep) until the key is pressed again
         if (!need(A.range)) return false;
-        const n = id === "chaingun" ? 10 : 6, lead = 0.7;
+        const k = this.v.q === id ? "q" : "e", lead = 0.7, ty = (L.y || 0) + 0.8;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 0.55, (x, z) => {
-          const ty = (this.M.racerByNid(L.nid) || L).y + 0.8;
-          for (let k = 0; k < n; k++) P.bullet(u, x + (Math.random() - 0.5) * 1.6, ty, z + (Math.random() - 0.5) * 1.6, id === "chaingun" ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
-          M.audio.gunBurst && M.audio.gunBurst(u.x, u.z, n);
+          if (!this.dead && this.u === u) this.gunOn = { k, id, x, y: ty, z, acc: 1, snd: 0 };
         });
         return true;
       }
@@ -765,7 +775,7 @@ export class Pilot {
     u.hp = this.hp;
     if (u.h.turret) {
       // track the locked car; with nothing locked, swing back to straight ahead
-      const want = this.lock ? Math.atan2(this.lock.x - s.x, this.lock.z - s.z) : s.yaw;
+      const G = this.gunOn, want = G ? Math.atan2(G.x - s.x, G.z - s.z) : this.lock ? Math.atan2(this.lock.x - s.x, this.lock.z - s.z) : s.yaw;
       u.aim = u.aim === undefined ? s.yaw : wrapAngle(u.aim + clamp(wrapAngle(want - u.aim), -2.5 * dt, 2.5 * dt));
       u.h.turret.rotation.y = wrapAngle(u.aim - s.yaw);
     }

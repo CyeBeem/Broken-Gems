@@ -1088,7 +1088,8 @@ export class Police {
     if (u.h.turret) u.h.turret.rotation.y = wrapAngle(u.aim - u.yaw);
     u.fireT -= dt;
     const def = u.def;
-    if (u.dist > 85 || u.fireT > 0) return;
+    // machine guns reach further than the big guns
+    if (u.dist > (def.main || def.cannon ? 85 : 135) || u.fireT > 0) return;
     if (Math.abs(wrapAngle(aim - u.aim)) > 0.15) return;
     if (def.main) {
       // big gun: lead the target a little, splash on impact
@@ -1178,7 +1179,7 @@ export class Police {
       if (u.salvo && (u.salvo.t -= dt) <= 0) { this.missile(u, u.salvo.tgt, 18, p); u.salvo = null; }
     } else if (u.def.guns && !u.retreat) {
       u.fireT -= dt;
-      if (u.fireT <= 0 && u.dist < 90) {
+      if (u.fireT <= 0 && u.dist < 140) {
         { this.warn(u, p.x + p.vx * 0.7, p.z + p.vz * 0.7, 0.75, (x, z) => { for (let k = 0; k < 8; k++) this.bullet(u, x + (this.r() - 0.5) * 2, 0.8, z + (this.r() - 0.5) * 2, 1.8, 4, [1, 0.6, 0.3]); this.g.audio && this.g.audio.gunBurst && this.g.audio.gunBurst(u.x, u.z, 8); }); u.fireT = 3.2; }
       }
     }

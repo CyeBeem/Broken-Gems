@@ -526,7 +526,7 @@ export class MPUI {
       const A = ABIL[pl.v[k]], tile = $(k === "q" ? "cqTile" : "ceTile");
       const fill = A.hold ? 1 - pl.heat : A.cd ? 1 - pl.cd[k] / A.cd : 1;
       set(k + "v", fill.toFixed(2), v => tile.querySelector(".bar").style.setProperty("--v", v));
-      const onNow = (A.hold && this.K.input.has("KeyQ") && !pl.over) || (pl.v[k] === "deploy" && pl.deployed) || (pl.v[k] === "searchlight" && pl.searchOn) || (pl.fx[pl.v[k]] > 0);
+      const onNow = (A.hold && this.K.input.has("KeyQ") && !pl.over) || (pl.v[k] === "deploy" && pl.deployed) || (pl.v[k] === "searchlight" && pl.searchOn) || (pl.gunOn && pl.gunOn.k === k) || (pl.fx[pl.v[k]] > 0);
       set(k + "on", !!onNow, v => tile.classList.toggle("on", v));
       set(k + "w", pl.cd[k] > 0 || !!(A.hold && pl.over), v => tile.classList.toggle("wait", v));
     }
