@@ -446,7 +446,7 @@ export class Police {
     if (u.role === "gunship") return { x: u.x - lx * 3, y: y - 2.5, z: u.z - lz * 3, k: "gun" };
     if (AIR_ROLES.has(u.role)) { const side = this.podSide = -(this.podSide || 1); return { x: u.x + fx * 1.2 + lx * side * 1.7, y: y - 0.9, z: u.z + fz * 1.2 + lz * side * 1.7, k: "rocket" }; }
     const a = u.aim ?? u.yaw;
-    if (u.def && u.def.salvo) { const r = this.ord.take(u); if (r) return { x: r.x, y: r.y, z: r.z, k: "mrl" }; }
+    if (u.def && u.def.salvo) { const r = this.ord.take(u); if (r) return { x: r.x, y: r.y, z: r.z, k: "mrl", dx: r.dx, dy: r.dy, dz: r.dz }; }
     if (u.def && u.def.salvo) return { x: u.x - fx * u.len * 0.15 + lx * (this.r() - 0.5) * 1.4, y: y + (u.hgt || 2.4) + 0.4, z: u.z - fz * u.len * 0.15 + lz * (this.r() - 0.5) * 1.4, k: "arty" };
     const t = this.barrelTip(u);
     if (t) return { x: t.x, y: t.y, z: t.z, k: "arty" };
@@ -460,9 +460,11 @@ export class Police {
     if (o && o.k === "mrl" && from) this.ord.take(from);
     o = o || this.shellFrom(from);
     const sy = this.g.city.surfaceAt(x, z, 999);
-    if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0, o: o ? [o.x, o.y, o.z, o.k, o.vx || 0, o.vz || 0] : 0, sk: seek || 0 });
+    if (this.net) this.net("s", { x, z, delay, radius, damage, u: from ? from.nid || from.id : 0, o: o ? [o.x, o.y, o.z, o.k, o.vx || 0, o.vz || 0, o.dx || 0, o.dy || 0, o.dz || 0] : 0, sk: seek || 0 });
     const mk = this.g.fx.marker(x, z, radius, delay, sy);
-    this.shots.push({ kind: "shell", x, z, t: delay, T: delay, radius, damage, mk, from, o, sy, trail: [], seek: seek || null });
+    const sh = { kind: "shell", x, z, t: delay, T: delay, radius, damage, mk, from, o, sy, trail: [], seek: seek || null };
+    if (o && o.k === "mrl") sh.arc = this.rocketArc(o, x, sy, z);
+    this.shots.push(sh);
     if (o) {
       const fx = this.g.fx;
       if (o.k === "rocket" || o.k === "arty") { fx.muzzle(o.x, o.y, o.z); fx.smokePuff(o.x, o.y, o.z, 2, { s0: 0.6, s1: 3, life: 1.2, c: 0.35, a: 0.45, spread: 0.6, vy: 1 }); }
@@ -476,6 +478,24 @@ export class Police {
       if (o.k === "gun") fx.muzzle(o.x, o.y, o.z);
     }
   }
+  /* A rocket artillery rocket's flight: boosted up out of its tube the way
+     the tube points, over the roofs between, and down onto the target. Gives
+     the two middle points of a curve and how high it has to clear. */
+  rocketArc(o, tx, ty, tz) {
+    const city = this.g.city, D = Math.hypot(tx - o.x, tz - o.z) || 1;
+    // the tallest roof on the way (and round the target: it comes down steep)
+    let roof = 0;
+    const n = Math.min(80, Math.ceil(D / 10));
+    for (let i = 0; i <= n; i++) for (const b of city.walls(lerp(o.x, tx, i / n), lerp(o.z, tz, i / n), 6, _walls)) roof = Math.max(roof, b.h);
+    const top = Math.max(o.y + 45, roof + 30, Math.min(260, D * 0.32 + o.y));
+    const Hc = (top - 0.125 * (o.y + ty)) / 0.75;               // (a curve peaks at about 3/4 of its middle points)
+    // up the tube: how far along before it's as high as the middle of the curve
+    let hx = o.dx || 0, hz = o.dz || 0, hl = Math.hypot(hx, hz);
+    if (hl < 0.05) { hx = tx - o.x; hz = tz - o.z; hl = D; }
+    hx /= hl; hz /= hl;
+    const el = Math.max(0.25, o.dy || 0.68), run = Math.min((Hc - o.y) / Math.tan(Math.asin(Math.min(0.97, el))), D * 0.4);
+    return { p1: { x: o.x + hx * run, y: Hc, z: o.z + hz * run } };
+  }
   /* Where a launched shell is, k = 0..1 of the way. */
   shellAt(s, k, out) {
     const o = s.o, tx = s.x, ty = s.sy, tz = s.z;
@@ -483,9 +503,17 @@ export class Police {
       // released with the jet's speed: carries forward, falls faster and faster
       out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = o.y + (ty - o.y) * k * k;
     } else if (o.k === "mega") {
-      // the heavy bomb: slips off and falls, slowly, almost straight down
-      const e = k * (0.3 + 0.7 * k);
-      out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = o.y + (ty + MEGA.len * 0.5 - o.y) * e;
+      // the heavy bomb: out of the sky, nose down, slowly gathering speed
+      const e = k * (0.35 + 0.65 * k);
+      out.x = tx; out.z = tz; out.y = o.y + (ty + MEGA.len * 0.5 - o.y) * e;
+    } else if (o.k === "mrl" && s.arc) {
+      // boost (slow off the rail, then quick), the climb, the drop
+      const e = k * k * (0.35 + 0.65 * k) / (0.35 + 0.65 * k * k), P1 = s.arc.p1;
+      const P2x = tx + (o.x - tx) * 0.12, P2z = tz + (o.z - tz) * 0.12, P2y = P1.y;
+      const a = (1 - e) * (1 - e) * (1 - e), b = 3 * (1 - e) * (1 - e) * e, c = 3 * (1 - e) * e * e, d = e * e * e;
+      out.x = a * o.x + b * P1.x + c * P2x + d * tx;
+      out.y = a * o.y + b * P1.y + c * P2y + d * ty;
+      out.z = a * o.z + b * P1.z + c * P2z + d * tz;
     } else if (o.k === "arty" || o.k === "mrl") {
       const H = clamp(Math.hypot(tx - o.x, tz - o.z) * 0.28, 12, 110);
       out.x = lerp(o.x, tx, k); out.z = lerp(o.z, tz, k); out.y = lerp(o.y, ty, k) + H * 4 * k * (1 - k);
@@ -540,6 +568,8 @@ export class Police {
     const o = this.missileFrom(u);
     let dx = Math.sin(u.yaw), dy = -0.15, dz = Math.cos(u.yaw);
     if (aim) { dx = aim.x - o.x; dy = (aim.y || 0) + 0.7 - o.y; dz = aim.z - o.z; }
+    // off a rail it leaves the way the rail points, then turns onto the car
+    if (o.dx !== undefined) { const n0 = Math.hypot(dx, dy, dz) || 1; dx = o.dx * 0.7 + dx / n0 * 0.3; dy = o.dy * 0.7 + dy / n0 * 0.3; dz = o.dz * 0.7 + dz / n0 * 0.3; }
     const n = Math.hypot(dx, dy, dz) || 1;
     const d = { id: (Math.random() * 1e9) | 0, x: o.x, y: o.y, z: o.z, dx: dx / n, dy: dy / n, dz: dz / n,
       v: Math.max(tgt ? MSL.min : 75, Math.hypot(u.vx || 0, u.vz || 0)), tgt: tgt || 0, dmg, u: u.nid || 0 };
@@ -575,7 +605,14 @@ export class Police {
       // a little lead: where the car will be
       const lead = Math.min(1.2, d / Math.max(10, s.v)) * 0.6;
       let ax = ex + tvx * lead, ay = ey, az = ez + tvz * lead;
-      const an = Math.hypot(ax, ay, az) || 1; ax /= an; ay /= an; az /= an;
+      let an = Math.hypot(ax, ay, az) || 1; ax /= an; ay /= an; az /= an;
+      // a building between it and the car: pull up over the roofs first
+      if (d > 30) {
+        const look = Math.min(45, d * 0.7), hn = Math.hypot(ax, az) || 1;
+        let roof = -1;
+        for (const f of [0.35, 0.7, 1]) for (const b of city.walls(s.x + ax / hn * look * f, s.z + az / hn * look * f, 1.5, _walls)) if (!b.base) roof = Math.max(roof, b.h);
+        if (roof > s.y - 4) { ay = Math.max(ay, 0.6); an = Math.hypot(ax, ay, az) || 1; ax /= an; ay /= an; az /= an; }
+      }
       const ang = Math.acos(clamp(s.dx * ax + s.dy * ay + s.dz * az, -1, 1));
       if (ang > MSL.gimbal && s.age > 0.35) s.lost = true;          // the car slipped off its nose: it flies on blind
       else if (ang > 1e-4) {
@@ -1183,7 +1220,7 @@ export class Police {
       // a salvo walked along where the player is heading, the rockets
       // leaving their tubes one after another
       for (let k = 0; k < 8; k++) {
-        const t = 2.2 + k * 0.3, gap = k * 0.26, ox = (this.r() - 0.5) * 8, oz = (this.r() - 0.5) * 8, tx = p.x + p.vx * t + ox, tz = p.z + p.vz * t + oz;
+        const t = Math.max(3, u.dist / 120) + k * 0.3, gap = k * 0.26, ox = (this.r() - 0.5) * 8, oz = (this.r() - 0.5) * 8, tx = p.x + p.vx * t + ox, tz = p.z + p.vz * t + oz;
         this.queue(gap, () => { if (!u.gone && !u.wreck) this.shell(tx, tz, t - gap, 5.5, 17, u); });
       }
       u.fireT = 9 + this.r() * 3;
@@ -1950,7 +1987,7 @@ export class Police {
     const net = this.net; this.net = null;
     try {
       if (k === "w") { const u = this.byNid(d.u); if (u) this.warn(u, d.tx, d.tz, d.time, () => {}, d.ring || 0); }
-      else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u), d.o ? { x: d.o[0], y: d.o[1], z: d.o[2], k: d.o[3], vx: d.o[4], vz: d.o[5] } : null, d.sk || null);
+      else if (k === "s") this.shell(d.x, d.z, d.delay, d.radius, d.damage, this.byNid(d.u), d.o ? { x: d.o[0], y: d.o[1], z: d.o[2], k: d.o[3], vx: d.o[4], vz: d.o[5], dx: d.o[6] || 0, dy: d.o[7] || 0, dz: d.o[8] || 0 } : null, d.sk || null);
       else if (k === "b") {
         this.shots.push({ kind: "bullet", x: d.x, y: d.y, z: d.z, vx: d.vx, vy: d.vy, vz: d.vz, t: d.t || 0.8, dmg: d.dmg, color: d.color, u: d.u || 0 });
         const now = performance.now();

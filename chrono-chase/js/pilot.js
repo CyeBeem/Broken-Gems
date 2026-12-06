@@ -87,8 +87,8 @@ export const ABIL = {
   roadblock:   { name: "ROADBLOCK", cd: 24, desc: "Lay a roadblock across the street" },
   stealth:     { name: "STEALTH", cd: 14, desc: "Eight seconds unseen" },
   hop:         { name: "HOP", cd: 3.5, desc: "Jump" },
-  mg:          { name: "MACHINE GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot: fires there till you press again, up to 5 s before it overheats" },
-  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Mark a spot: fires there till you press again, up to 5 s before it overheats" },
+  mg:          { name: "MACHINE GUN", cd: 1.2, range: 700, los: true, desc: "Holds fire on the locked car till you press again, up to 5 s; 7 s to cool" },
+  chaingun:    { name: "CHAIN GUN", cd: 1.2, range: 700, los: true, desc: "Holds fire on the locked car till you press again, up to 5 s; 7 s to cool" },
   autocannon:  { name: "AUTOCANNON", cd: 4, range: 700, los: true, desc: "Three cannon rounds" },
   maingun:     { name: "MAIN GUN", cd: 5.5, range: 700, los: true, desc: "One heavy shell, telegraphed" },
   rockets:     { name: "MISSILES", cd: 5, range: 150, desc: "Locked on: two homing missiles. No lock: they fire straight ahead" },
@@ -205,6 +205,7 @@ export class Pilot {
     if (this.lockNeed) { this.seekStep(dt); const S = this.seek; this.lockSend(S ? (S.t >= S.need ? 2 : 1) : 0, S ? S.nid : 0); }
     // abilities
     if (this.gunOn) this.gunStep(dt);
+    if (this.hsLock) this.heatStep(dt);
     if (I.tapQ) this.use("q");
     if (I.tapE) this.use("e");
     if (I.tapX && this.v.x) this.use("x");
@@ -217,12 +218,48 @@ export class Pilot {
     }
     this.sync(dt);
   }
-  /* A machine gun holding fire on the spot it was put on. */
+  /* Can the gunship's seeker see this car: from the gunner's screen, from
+     the aircraft, or -- circling, it looks down from all round -- the car's
+     out under open sky (not under a roof or a deck). */
+  heatSeen(T, eye) {
+    const M = this.M, s = this.s, ty = (T.y || 0) + 0.8;
+    return (eye && sight(M.city, eye.x, eye.y, eye.z, T.x, ty, T.z)) || sight(M.city, s.x, s.y - 2, s.z, T.x, ty, T.z)
+      || !M.city.walls(T.x, T.z, 0.3).some(b => b.h > ty);
+  }
+  /* The heat seeker locking on: in sight from the gunner's screen (or the
+     aircraft) for a moment, then it fires; lose it and the cooldown's given back. */
+  heatStep(dt) {
+    const H = this.hsLock, M = this.M, s = this.s;
+    if (H.fired) return;                                   // (gone: the box shows LOCKED a beat, then clears)
+    const T = M.racerByNid(H.nid), eye = M.eye && M.eye();
+    const seen = T && Math.hypot(T.x - s.x, T.z - s.z) < 700 && this.heatSeen(T, eye);
+    if (!seen) {
+      if ((H.lost += dt) > 0.4) { this.hsLock = null; this.cd.x = 0; M.say("SEEKER LOST IT", "bad"); M.audio.beep && M.audio.beep(420, 0.18, 0.35); }
+      return;
+    }
+    H.lost = 0; H.t += dt;
+    if ((H.beepT -= dt) <= 0) { H.beepT = lerp(0.25, 0.07, H.t / H.need); M.audio.beep && M.audio.beep(1150, 0.045, 0.3); }
+    if (H.t < H.need) return;
+    M.audio.beep && M.audio.beep(1760, 0.22, 0.4);
+    if (this.u) M.police.missile(this.u, H.nid, 34, T, { fuel: 8, big: true });
+    M.say("HEAT SEEKER AWAY · " + H.name, "trick");
+    H.fired = true;
+    this.later(0.35, () => { if (this.hsLock === H) this.hsLock = null; });
+  }
+  /* A machine gun holding fire: on the car it was locked on (followed while
+     it stays in sight), or on the spot it was put on. */
   gunStep(dt) {
     const g = this.gunOn, u = this.u, P = this.M.police, chain = g.id === "chaingun";
     // five seconds of fire, then the barrel's cooked: a long wait
     g.t = (g.t || 0) + dt;
     if (g.t >= GUN_HEAT) { this.gunOn = null; this.cd[g.k] = 7; this.M.say("OVERHEATED", "bad"); this.M.audio.beep && this.M.audio.beep(300, 0.3, 0.35); return; }
+    if (g.nid) {
+      const T = this.M.racerByNid(g.nid), s = this.s;
+      if (T && sight(this.M.city, s.x, s.y + (u.hgt || 2), s.z, T.x, (T.y || 0) + 0.8, T.z)) {
+        const lead = Math.hypot(T.x - s.x, T.z - s.z) / 260;
+        g.x = T.x + (T.vx || 0) * lead; g.z = T.z + (T.vz || 0) * lead; g.y = (T.y || 0) + 0.8;
+      }
+    }
     g.acc += dt * (chain ? 11 : 8);
     for (; g.acc >= 1; g.acc--) P.bullet(u, g.x + (Math.random() - 0.5) * 1.8, g.y, g.z + (Math.random() - 0.5) * 1.8, chain ? 2 : 2.2, 4, [1, 0.75, 0.35], true);
     if ((g.snd -= dt) <= 0) { g.snd = 0.45; this.M.audio.gunBurst && this.M.audio.gunBurst(u.x, u.z, chain ? 5 : 4); }
@@ -488,7 +525,7 @@ export class Pilot {
     const id = this.v[k], A = ABIL[id];
     if (A.hold) return;
     // a gun that's holding fire on a spot: the same key stops it
-    if (this.gunOn && this.gunOn.k === k) { this.gunOn = null; this.cd[k] = 0.6; this.M.say("CEASE FIRE", "trick"); return; }
+    if (this.gunOn && this.gunOn.k === k) { this.gunOn = null; this.cd[k] = 7; this.M.say("CEASE FIRE", "trick"); return; }
     if (!this.canUse(k)) { this.M.deny(k); return; }
     const ok = this.run(id, A);
     if (ok === false) { this.M.deny(k, this.denyWhy); return; }
@@ -662,7 +699,7 @@ export class Pilot {
         // lead: the warning line's time plus the bullets' flight
         const k = this.v.q === id ? "q" : "e", lead = 0.55 + Math.hypot(L.x - s.x, L.z - s.z) / 260, ty = (L.y || 0) + 0.8;
         P.warn(u, L.x + L.vx * lead, L.z + L.vz * lead, 0.55, (x, z) => {
-          if (!this.dead && this.u === u) this.gunOn = { k, id, x, y: ty, z, acc: 1, snd: 0 };
+          if (!this.dead && this.u === u) this.gunOn = { k, id, x, y: ty, z, acc: 1, snd: 0, nid: L.nid };
         });
         return true;
       }
@@ -686,14 +723,15 @@ export class Pilot {
         const aim = this.aim || this.gc || s, eye = M.eye && M.eye();
         let best = null, bs = 1e9;
         for (const T of M.racersNear ? M.racersNear(aim.x, aim.z, A.range) : []) {
-          const ty = (T.y || 0) + 0.8;
-          if (!(eye && sight(M.city, eye.x, eye.y, eye.z, T.x, ty, T.z)) && !sight(M.city, s.x, s.y - 2, s.z, T.x, ty, T.z)) continue;
+          if (!this.heatSeen(T, eye)) continue;
           const sc = Math.hypot(T.x - aim.x, T.z - aim.z);
           if (sc < bs) { bs = sc; best = T; }
         }
         if (!best) { this.denyWhy = "NO HEAT SIGNATURE IN SIGHT"; return false; }
-        P.missile(u, best.nid, 34, best, { fuel: 8, big: true });
-        M.say("HEAT SEEKER AWAY · " + best.name, "trick");
+        // the seeker takes a moment to lock (the lock box closes in on it),
+        // then the missile goes and the lock's dropped
+        this.hsLock = { nid: best.nid, name: best.name, t: 0, need: 0.9, lost: 0, beepT: 0 };
+        M.say("SEEKER ON · " + best.name, "trick");
         return true;
       }
       case "rockets": {
@@ -715,12 +753,14 @@ export class Pilot {
         const fire = (k, gap, tx, tz, t, seek) => P.queue(gap, () => { if (!this.dead && this.u) P.shell(tx, tz, t - gap, 5.5, 17, this.u, null, seek); });
         if (!L) {
           // no lock: walked along the ground ahead of where you're looking
-          for (let k = 0; k < 8; k++) { const p = this.ahead(150 + k * 8, (Math.random() - 0.5) * 8); fire(k, k * 0.26, p.x, p.z, 2.2 + k * 0.3, null); }
+          for (let k = 0; k < 8; k++) { const p = this.ahead(150 + k * 8, (Math.random() - 0.5) * 8); fire(k, k * 0.26, p.x, p.z, 3 + k * 0.3, null); }
           return true;
         }
         if (!need(A.range)) return false;
+        // (flight time from the range: up over the roofs and down)
+        const t0 = clamp(Math.hypot(L.x - s.x, L.z - s.z) / 120, 3, 14);
         for (let k = 0; k < 8; k++) {
-          const t = 2.2 + k * 0.3, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
+          const t = t0 + k * 0.3, ox = (Math.random() - 0.5) * 8, oz = (Math.random() - 0.5) * 8;
           fire(k, k * 0.26, L.x + L.vx * t + ox, L.z + L.vz * t + oz, t, this.shellSeek(L, ox, oz));
         }
         return true;
@@ -743,9 +783,9 @@ export class Pilot {
         M.audio.whoosh(s.x, s.z, 1); return V > 0;
       }
       case "gun105": {
-        // the heavy bomb: rolled out of the back, falling slowly onto the reticle
+        // the heavy bomb: falling out of the sky, slowly, onto the reticle
         const c = this.aim || this.gc;                  // where the crosshair is on screen
-        P.shell(c.x, c.z, 6.5, 34, 170, u, { x: s.x, y: s.y - 4, z: s.z, k: "mega", vx: 0, vz: 0 });
+        P.shell(c.x, c.z, 7, 34, 170, u, { x: c.x, y: 320, z: c.z, k: "mega", vx: 0, vz: 0 });
         M.shake(0.4); return true;
       }
       case "gun25": {

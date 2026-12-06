@@ -23,7 +23,7 @@ import { Vfx } from "./vfx.js";
 import { CITY, SCORE, UNITS, AIR_ROLES, MAX_STARS, starHeat } from "./config.js";
 import { Prefs } from "./save.js";
 import { cleanName } from "./leaderboard.js";
-import { clamp, wrapAngle, damp } from "./util.js";
+import { clamp, wrapAngle, damp, lerp } from "./util.js";
 import { DEFAULT_PAINT, PAINTS, clash, nearestFree, validPaint } from "./paint.js";
 
 const $ = id => document.getElementById(id);
@@ -1900,8 +1900,8 @@ export class MP {
     const pl = this.pilot, S = pl && !pl.dead && pl.seek, K = this.K, hud = $("feedHud");
     const T = S && S.t >= S.need && !S.lost && document.body.classList.contains("map-on") && this.racerList().find(r => r.nid === S.nid);
     const d = T ? Math.hypot(T.x - pl.s.x, T.z - pl.s.z) : 0;
-    // open whenever there's a lock on something you can't just see out of the window
-    const want = T && d > 40 ? 1 : 0;
+    // open only for a lock that came through someone else's eyes (intel)
+    const want = T && S.borrowed && d > 40 ? 1 : 0;
     const F = this.spy || (this.spy = { cam: new THREE.PerspectiveCamera(34, 1, 0.5, 1700), k: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), t: 0, hd: 0 });
     if (!(dt > 0)) dt = 0;
     F.k = damp(F.k, want, want ? 2.4 : 4, dt);
@@ -1916,13 +1916,43 @@ export class MP {
     F.t += dt;
     const sp = Math.hypot(tg.vx || 0, tg.vz || 0);
     if (sp > 3) F.hd += wrapAngle(Math.atan2(tg.vx, tg.vz) - F.hd) * (1 - Math.exp(-1.2 * dt));
-    // a helicopter hanging back and up, drifting round a little
-    const a = F.hd + Math.PI + Math.sin(F.t * 0.13) * 0.55, R = 62, H = 52 + Math.sin(F.t * 0.37) * 4;
-    const wx = tg.x + Math.sin(a) * R, wy = (tg.y || 0) + H, wz = tg.z + Math.cos(a) * R;
+    // a helicopter hanging back and up, drifting round a little -- and,
+    // like a real one, never in a building: it climbs to keep over the roofs
+    // and a clear view down onto the car
+    const R = 62, ty0 = (tg.y || 0) + 1, base = F.hd + Math.PI + Math.sin(F.t * 0.13) * 0.55;
+    // how high it has to be, sat at angle a, to be over the roofs there and
+    // see down past every roof between it and the car
+    const need = a => needAt(tg.x + Math.sin(a) * R, tg.z + Math.cos(a) * R);
+    const needAt = (wx, wz) => {
+      const city = this.K.city;
+      let H = 52;
+      for (const b of city.walls(wx, wz, 6)) H = Math.max(H, b.h + 14 - ty0);
+      for (let i = 2; i <= 20; i++) {
+        const k = i / 20;
+        for (const b of city.walls(lerp(tg.x, wx, k), lerp(tg.z, wz, k), 1)) if (!b.base) H = Math.max(H, (b.h + 3 - ty0) / k);
+      }
+      return H;
+    };
+    if ((F.ck = (F.ck || 0) - dt) <= 0) {
+      // every so often: the side of the car with the lowest roofs (staying
+      // put unless another side is clearly better)
+      F.ck = 0.4;
+      let best = F.aOff || 0, bh = need(base + best) - 10;
+      for (const o of [0, 0.7, -0.7, 1.4, -1.4, Math.PI]) { const h = need(base + o); if (h < bh) { bh = h; best = o; } }
+      F.aOff = best; F.Hw = Math.min(220, bh + 10);
+    }
+    F.ao = F.ao === undefined ? F.aOff : F.ao + wrapAngle(F.aOff - F.ao) * (1 - Math.exp(-0.8 * dt));
+    const a = base + F.ao, wx = tg.x + Math.sin(a) * R, wz = tg.z + Math.cos(a) * R;
+    // (up fast, down slow)
+    F.H = F.H === undefined ? F.Hw : damp(F.H, F.Hw, F.Hw > F.H ? 3 : 0.5, dt);
+    const wy = ty0 + F.H + Math.sin(F.t * 0.37) * 4;
     const lx = tg.x + (tg.vx || 0) * 0.35, ly = (tg.y || 0) + 0.8, lz = tg.z + (tg.vz || 0) * 0.35;
     if (!F.ready) { F.pos.set(wx, wy, wz); F.look.set(lx, ly, lz); F.ready = true; }
     const kp = 1 - Math.exp(-1.6 * dt), kl = 1 - Math.exp(-7 * dt);
     F.pos.x += (wx - F.pos.x) * kp; F.pos.y += (wy - F.pos.y) * kp; F.pos.z += (wz - F.pos.z) * kp;
+    // and wherever it actually is right now (it trails the car), never in a
+    // roof or with one between it and the car: a hard floor, checked every frame
+    F.pos.y = Math.max(F.pos.y, ty0 + Math.min(260, needAt(F.pos.x, F.pos.z)) + 1.5);
     F.look.x += (lx - F.look.x) * kl; F.look.y += (ly - F.look.y) * kl; F.look.z += (lz - F.look.z) * kl;
     // a hand-held sway, as if the gimbal's working to hold it
     const t = F.t;
@@ -1945,7 +1975,8 @@ export class MP {
   /* The seeker's box on the car being locked: wide and flashing while it
      builds, closing in, solid red when locked. */
   drawLock() {
-    const el = $("lockBox"), pl = this.pilot, S = pl && !pl.dead && pl.seek;
+    // (the gunship's heat seeker locking on shows in the same box)
+    const el = $("lockBox"), pl = this.pilot, S = pl && !pl.dead && (pl.hsLock || pl.seek);
     if (!el) return;
     const T = S && document.body.classList.contains("map-on") && this.racerList().find(r => r.nid === S.nid);
     if (!T) { if (el.className) el.className = ""; return; }
