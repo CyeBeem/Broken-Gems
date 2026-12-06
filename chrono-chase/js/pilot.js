@@ -465,7 +465,7 @@ export class Pilot {
     const seeker = !!LOCK_T[id], L = seeker ? this.lockedOn() : this.lock, inRange = r => L && Math.hypot(L.x - s.x, L.z - s.z) <= r;
     const need = r => {
       if (seeker && !L) { this.denyWhy = this.seek ? "LOCKING ON..." : "NO LOCK"; return false; }
-      if (!inRange(r) && !(seeker && this.seek && this.seek.borrowed)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
+      if (!inRange(r) && !(seeker && L)) { this.denyWhy = L ? "OUT OF RANGE" : "NO TARGET"; return false; }
       // guns reach a long way, but only down a clear line
       if (A.los && !sight(M.city, s.x, s.y + (this.cls === "air" ? -0.5 : (u.hgt || 2)), s.z, L.x, (L.y || 0) + 0.8, L.z)) { this.denyWhy = "NO LINE OF SIGHT"; return false; }
       return true;
@@ -743,12 +743,13 @@ export class Pilot {
     for (const k of ["q", "e"]) if (LOCK_T[this.v[k]]) range = Math.max(range, ABIL[this.v[k]].range || 0);
     // deployed artillery can work off another cop's lock, from anywhere
     const borrow = T => this.cls === "car" && this.deployed && T && T.painted;
-    const own = T => {
+    // a lock already made holds out to 700 m, for as long as there's a clear line
+    const own = (T, held) => {
       if (!T) return false;
       const view = M.camYaw ? M.camYaw() : s.yaw, d = Math.hypot(T.x - s.x, T.z - s.z);
-      if (d > range * 1.05) return false;
+      if (d > (held ? Math.max(700, range * 1.05) : range * 1.05)) return false;
       const off = Math.abs(wrapAngle(Math.atan2(T.x - s.x, T.z - s.z) - view));
-      if (off > 0.65 && d > 20) return false;
+      if (!held && off > 0.65 && d > 20) return false;
       // artillery fires over the rooftops: a car another cop has tagged
       // (tracker, searchlight) counts as seen
       if (this.cls === "car" && T.tracked) return true;
@@ -758,8 +759,9 @@ export class Pilot {
     // the seeker stays on the car it's working on while that car stays in sight
     let S = this.seek;
     if (S) {
-      const T = M.racerByNid(S.nid);
-      if (inSight(T)) { S.t += dt; S.lost = 0; S.borrowed = !own(T); }
+      const T = M.racerByNid(S.nid), held = S.t >= S.need;
+      const mine = own(T, held);
+      if (mine || borrow(T)) { S.t += dt; S.lost = 0; S.borrowed = !mine; }
       else {
         S.lost += dt;
         if (S.lost > 0.35) { if (S.t >= S.need) { M.say("LOCK LOST", "bad"); M.audio.beep && M.audio.beep(420, 0.18, 0.35); } this.seek = S = null; }

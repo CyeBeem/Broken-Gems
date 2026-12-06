@@ -653,6 +653,7 @@ export class MP {
         mp.emit("fx", { to: E.nid, kind: "zap", d: { dmg: n, t: 0.25 } });
       };
       g.knock = mine ? G.knock : () => {};
+      g.spot = (by, on) => { mp.paint(E.nid, by, on ? 2 : 0); mp.emit("sp", { to: E.nid, by, s: on ? 2 : 0 }); };
       g.lockWarn = (by, s, name, w) => { mp.paint(E.nid, by, s); if (mine) G.police.recvLock(by, s, name, w); else mp.emit("lk", { to: E.nid, by, s, name, w }); };
       C.g = g; C.mine = mine; C.bot = bot;
       this.ctxs.set(E.nid, C);
@@ -825,6 +826,7 @@ export class MP {
     if (!g) return;
     switch (e.k) {
       case "w": case "s": case "b": case "c": case "r": case "m": case "mx": P_.remoteShot(e.k, d); break;
+      case "sp": this.paint(d.to, d.by, d.s); break;
       case "lk": this.paint(d.to, d.by, d.s); if (d.to === this.myNid && g.myTeam === "racer") P_.recvLock(d.by, d.s, d.name, d.w); break;
       case "dyn":
         for (const a of d.add || []) {

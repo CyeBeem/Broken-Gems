@@ -49,6 +49,10 @@ const AIR_INTERCEPT_SHARE = 0.25;  // of the jumps that would draw an air interc
    off their nose, and burn out after a few seconds. */
 const MSL = { mul: 1.3, min: 30, acc: 14, drag: 40, turn: 1.5, gimbal: 1.05, fuel: 5.5, fuse: 2.4, radius: 5 };
 const LUNGE_ACC = 3;             // how much harder an interceptor accelerates when it commits
+/* AI units with a seeker on board (the ones a player could lock on with), and
+   how far it reaches (pilot.js ABIL): they keep eyes on the car and pass the
+   lock on to the force -- without locking on themselves. */
+const SPOT = { attackheli: 150, mlrs: 270, howitzer: 280, jet: 320 };
 const AIR_TYPES = ["heli", "attackheli", "heavyheli", "drone", "jet"];
 
 /* A gunship banks into its circle (the guns on the inside look down at the middle). */
@@ -571,6 +575,23 @@ export class Police {
     this.g.audio && this.g.audio.explode(x, z, 0.8);
     this.blast(x, z, MSL.radius, s.dmg, p, y, s.u);
     if (tell && this.net) this.net("mx", { id: s.id, x, y, z });
+  }
+  /* An AI unit with a seeker spotting for the force: holding the car in
+     sight within its seeker's range for a second reports it (no lock, no
+     warning to the driver), so artillery anywhere can fire off it. */
+  spotStep(u, dt, p) {
+    const r = SPOT[u.type];
+    if (!r || !this.g.spot) return;
+    if ((u.spotCk = (u.spotCk || 0) - dt) <= 0) {
+      u.spotCk = 0.2;
+      const air = AIR_ROLES.has(u.role);
+      u.spotSeen = !u.retreat && u.dist < r && this.sight3(u.x, (u.y || 0) + (air ? -1 : 2.2), u.z, p.x, (p.y || 0) + 0.8, p.z);
+    }
+    u.spotT = u.spotSeen ? Math.min(2, (u.spotT || 0) + dt) : Math.max(0, (u.spotT || 0) - dt * 2);
+    const on = u.spotT >= 1, now = performance.now() / 1000;
+    if (on === !!u.spotOn && (!on || now - u.spotAt < 0.7)) return;
+    u.spotOn = on; u.spotAt = now;
+    this.g.spot("u" + (u.nid || u.id), on);
   }
   /* Someone is locking on to me (by: who; s 0 none, 1 locking, 2 locked). */
   recvLock(by, s, name, w) {
@@ -1842,6 +1863,7 @@ export class Police {
         default: this.groundStep(u, cdt, p, city);
       }
       if (!u.gone && !u.wreck && u.hp <= 0) this.takedown(u);
+      if (!u.gone && !u.wreck) this.spotStep(u, cdt, p);
       this.saveCtx(C);
     }
     this.g = real;
