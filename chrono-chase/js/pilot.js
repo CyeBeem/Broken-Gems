@@ -226,14 +226,15 @@ export class Pilot {
   /* Top speed against the getaway car being chased (the one locked on to,
      or the nearest): anywhere out of reach -- off to the side, ahead, or a
      long way back -- always quicker than it is going, so you can catch up;
-     within about a building's length of it, the vehicle's own top speed
-     (never less). Blended by distance and eased in over a second or so:
-     never a jump. */
+     within about a building's length behind it, just under its pace -- but
+     never below the vehicle's own top speed. Blended by distance and eased
+     in over a second or so: never a jump. */
   chaseMax(dt, base) {
     const s = this.s, M = this.M;
     let T = this.seek && M.racerByNid ? M.racerByNid(this.seek.nid) : null;
     if (!T && M.racersNear) { let bd = 1e9; for (const L of M.racersNear(s.x, s.z, 700)) { const d = Math.hypot(L.x - s.x, L.z - s.z); if (d < bd) { bd = d; T = L; } } }
     let want = base;
+    this.chaseT = T ? { vR: Math.hypot(T.vx || 0, T.vz || 0), d: Math.hypot(T.x - s.x, T.z - s.z) } : null;
     if (T) {
       const vR = Math.hypot(T.vx || 0, T.vz || 0), d = Math.hypot(T.x - s.x, T.z - s.z);
       const fast = Math.max(base, vR * 1.2 + 6);
@@ -244,8 +245,11 @@ export class Pilot {
         const hold = lerp(Math.max(base, vR * 1.05), base, smooth(30, 70, a));
         want = lerp(fast, hold, smooth(-6, 8, a));
       } else {
-        // close in, it's back to its own top speed -- never below it
-        want = lerp(base, fast, smooth(15, 45, d));
+        // tucked in behind: just under its pace, so the last bit takes
+        // driving (or the boost) -- but never below this vehicle's own top speed
+        const behind = vR > 3 && ((s.x - T.x) * T.vx + (s.z - T.z) * T.vz) < 0;
+        const near = behind ? Math.max(base, vR * 0.95) : base;
+        want = lerp(near, fast, smooth(15, 45, d));
       }
     }
     this.capV = this.capV == null ? want : damp(this.capV, want, 1.5, dt);
@@ -266,6 +270,14 @@ export class Pilot {
     if (Math.abs(mul - 1) > 0.01) Tc = Object.assign({}, Tc, { maxSpeed: Tc.maxSpeed * mul, accel: Tc.accel * Math.max(1, 1 + (mul - 1) * 1.5) });
     const boost = I.boost && I.throttle > 0 && this.energy > 2 && !locked;
     if (boost) { this.energy -= 26 * dt; this.sinceBoost = 0; }
+    // the boost is for getting past them: near the car, it always tops out
+    // well above its speed (more for quicker vehicles), with the punch to get
+    // there -- from 40 m back, ahead in about three seconds
+    const C = this.chaseT;
+    if (boost && C && C.d < 120) {
+      const need = C.vR + 14 + T.maxSpeed * 0.25;
+      Tc = Object.assign({}, Tc, { boostSpeedMul: Math.max(Tc.boostSpeedMul, need / Tc.maxSpeed), accel: Math.max(Tc.accel, 24) });
+    }
     const ctl = { steer: locked ? 0 : I.steer, throttle: locked ? 0 : I.throttle, brake: locked ? 1 : I.brake, noReverse: !!locked, boost, rocket: false, hand: I.space || !!this.fx.jturn };
     const hit = stepCar(s, ctl, dt, this.M.city, Tc);
     if (locked) { s.vx *= Math.exp(-10 * dt); s.vz *= Math.exp(-10 * dt); s.yawRate *= Math.exp(-10 * dt); }
